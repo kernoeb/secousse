@@ -161,6 +161,7 @@ function FollowingList({
           login={c.login}
           displayName={c.displayName}
           profileImageURL={c.profileImageURL}
+          streamTitle={c.stream?.title}
           gameName={c.stream?.game?.name}
           viewersCount={c.stream?.viewersCount}
           collab={collabs[c.id]}
@@ -217,6 +218,7 @@ function TopStreamsList({
           login={s.broadcaster.login}
           displayName={s.broadcaster.displayName}
           profileImageURL={s.broadcaster.profileImageURL}
+          streamTitle={s.title}
           gameName={s.game?.name}
           viewersCount={s.viewersCount}
           collab={collabs[s.broadcaster.id]}
@@ -237,6 +239,7 @@ interface ChannelItemProps {
   login: string;
   displayName: string;
   profileImageURL: string;
+  streamTitle?: string;
   gameName?: string;
   viewersCount?: number;
   collab?: Collaboration;
@@ -253,6 +256,7 @@ function ChannelItem({
   login,
   displayName,
   profileImageURL,
+  streamTitle,
   gameName,
   viewersCount,
   collab,
@@ -280,7 +284,7 @@ function ChannelItem({
   };
 
   const handleMouseEnter = () => {
-    if (isSidebarOpen || !buttonRef.current) return;
+    if (!buttonRef.current) return;
     const r = buttonRef.current.getBoundingClientRect();
     setTooltipPos({ top: r.top + r.height / 2, left: r.right + 8 });
   };
@@ -293,13 +297,7 @@ function ChannelItem({
         onMouseEnter={handleMouseEnter}
         onMouseLeave={() => setTooltipPos(null)}
         className="group/item w-full flex items-center p-2 hover:bg-hover transition-colors"
-        title={
-          isSidebarOpen
-            ? [guestNames && t("collab.liveWith", { names: guestNames }), canAddToGrid ? t("hint.playOrAdd") : t("hint.playOrPopout")]
-                .filter(Boolean)
-                .join("\n")
-            : undefined
-        }
+        aria-label={streamTitle ? `${displayName} — ${streamTitle}` : displayName}
       >
         <div className="relative w-8 h-8 flex-shrink-0">
           <div className="w-full h-full bg-elevated rounded-full overflow-hidden border border-border">
@@ -338,14 +336,26 @@ function ChannelItem({
           </div>
         )}
       </button>
-      {tooltipPos && !isSidebarOpen && (
+      {tooltipPos && (
         <div
+          role="tooltip"
           style={{ position: "fixed", top: tooltipPos.top, left: tooltipPos.left }}
-          className="-translate-y-1/2 bg-elevated text-white px-2 py-1 rounded text-xs z-50 whitespace-nowrap shadow-lg border border-border pointer-events-none"
+          className="-translate-y-1/2 bg-elevated text-white px-2.5 py-1.5 rounded text-xs z-50 max-w-[280px] shadow-lg border border-border pointer-events-none"
         >
-          {displayName}
-          {viewersCount !== undefined && ` • ${formatViewers(viewersCount, language)}`}
-          {guestNames && <div className="text-muted">{t("collab.with")} {guestNames}</div>}
+          <div className="font-semibold leading-snug line-clamp-2 break-words">
+            {streamTitle || gameName || t("channel.streaming")}
+          </div>
+          {!isSidebarOpen && (
+            <div className="mt-0.5 text-muted">
+              {displayName}
+              {viewersCount !== undefined && ` • ${formatViewers(viewersCount, language)}`}
+            </div>
+          )}
+          {guestNames && (
+            <div className="mt-0.5 text-muted">
+              {t("collab.with")} {guestNames}
+            </div>
+          )}
         </div>
       )}
 

@@ -354,6 +354,7 @@ impl TwitchClient {
                         .unwrap_or_default(),
                     "stream": {
                         "id": stream.get("id"),
+                        "title": stream.get("title"),
                         "viewersCount": stream.get("viewer_count"),
                         "createdAt": stream.get("started_at"),
                         "game": {
