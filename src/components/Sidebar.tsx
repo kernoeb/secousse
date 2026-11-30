@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { formatViewers, useI18n } from "../i18n";
 import { PanelLeft } from "lucide-react";
 import { cn } from "../lib/utils";
@@ -161,6 +161,7 @@ function FollowingList({
           login={c.login}
           displayName={c.displayName}
           profileImageURL={c.profileImageURL}
+          streamTitle={c.stream?.title}
           gameName={c.stream?.game?.name}
           viewersCount={c.stream?.viewersCount}
           collab={collabs[c.id]}
@@ -217,6 +218,7 @@ function TopStreamsList({
           login={s.broadcaster.login}
           displayName={s.broadcaster.displayName}
           profileImageURL={s.broadcaster.profileImageURL}
+          streamTitle={s.title}
           gameName={s.game?.name}
           viewersCount={s.viewersCount}
           collab={collabs[s.broadcaster.id]}
@@ -233,10 +235,13 @@ function TopStreamsList({
   );
 }
 
+const TOOLTIP_DELAY_MS = 400;
+
 interface ChannelItemProps {
   login: string;
   displayName: string;
   profileImageURL: string;
+  streamTitle?: string;
   gameName?: string;
   viewersCount?: number;
   collab?: Collaboration;
@@ -253,6 +258,7 @@ function ChannelItem({
   login,
   displayName,
   profileImageURL,
+  streamTitle,
   gameName,
   viewersCount,
   collab,
@@ -269,8 +275,37 @@ function ChannelItem({
   const guest = collab?.guests[0];
   const guestNames = collab?.guests.map((g) => g.displayName).join(", ");
   const [tooltipPos, setTooltipPos] = useState<{ top: number; left: number } | null>(null);
+  const showTimer = useRef<number | undefined>(undefined);
+  const tooltipId = useId();
+
+  const hideTooltip = () => {
+    window.clearTimeout(showTimer.current);
+    setTooltipPos(null);
+  };
+
+  // The card is placed once, so it must go when the row moves or changes width under the mouse.
+  useEffect(hideTooltip, [isSidebarOpen]);
+  useEffect(() => () => window.clearTimeout(showTimer.current), []);
+
+  useEffect(() => {
+    if (!tooltipPos) return;
+    // Chat scrolls all the time, so only a scroll that moves this row counts.
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && e.target.contains(buttonRef.current)) hideTooltip();
+    };
+    window.addEventListener("scroll", onScroll, true);
+    return () => window.removeEventListener("scroll", onScroll, true);
+  }, [tooltipPos]);
+
+  // A refresh can reorder the rows while the mouse stays still.
+  useLayoutEffect(() => {
+    if (!tooltipPos || !buttonRef.current) return;
+    const r = buttonRef.current.getBoundingClientRect();
+    if (Math.abs(r.top + r.height / 2 - tooltipPos.top) > 1) hideTooltip();
+  });
 
   const handleClick = (e: React.MouseEvent) => {
+    hideTooltip();
     if (e.shiftKey) {
       e.preventDefault();
       onAddToGrid();
@@ -280,10 +315,16 @@ function ChannelItem({
   };
 
   const handleMouseEnter = () => {
-    if (isSidebarOpen || !buttonRef.current) return;
-    const r = buttonRef.current.getBoundingClientRect();
-    setTooltipPos({ top: r.top + r.height / 2, left: r.right + 8 });
+    window.clearTimeout(showTimer.current);
+    showTimer.current = window.setTimeout(() => {
+      if (!buttonRef.current) return;
+      const r = buttonRef.current.getBoundingClientRect();
+      setTooltipPos({ top: r.top + r.height / 2, left: r.right + 8 });
+    }, TOOLTIP_DELAY_MS);
   };
+
+  const cardTitle = isSidebarOpen ? streamTitle : streamTitle || gameName || t("channel.streaming");
+  const hint = canAddToGrid ? t("hint.playOrAdd") : t("hint.playOrPopout");
 
   return (
     <div className={cn("group/row relative", isActive && "bg-elevated")}>
@@ -291,15 +332,9 @@ function ChannelItem({
         ref={buttonRef}
         onClick={handleClick}
         onMouseEnter={handleMouseEnter}
-        onMouseLeave={() => setTooltipPos(null)}
+        onMouseLeave={hideTooltip}
         className="group/item w-full flex items-center p-2 hover:bg-hover transition-colors"
-        title={
-          isSidebarOpen
-            ? [guestNames && t("collab.liveWith", { names: guestNames }), canAddToGrid ? t("hint.playOrAdd") : t("hint.playOrPopout")]
-                .filter(Boolean)
-                .join("\n")
-            : undefined
-        }
+        aria-describedby={streamTitle || guestNames ? tooltipId : undefined}
       >
         <div className="relative w-8 h-8 flex-shrink-0">
           <div className="w-full h-full bg-elevated rounded-full overflow-hidden border border-border">
@@ -338,14 +373,30 @@ function ChannelItem({
           </div>
         )}
       </button>
-      {tooltipPos && !isSidebarOpen && (
+      {(streamTitle || guestNames) && (
+        <span id={tooltipId} className="sr-only">
+          {[streamTitle, guestNames && t("collab.liveWith", { names: guestNames })].filter(Boolean).join(". ")}
+        </span>
+      )}
+      {tooltipPos && (
         <div
+          aria-hidden
           style={{ position: "fixed", top: tooltipPos.top, left: tooltipPos.left }}
-          className="-translate-y-1/2 bg-elevated text-white px-2 py-1 rounded text-xs z-50 whitespace-nowrap shadow-lg border border-border pointer-events-none"
+          className="-translate-y-1/2 bg-elevated text-white px-2.5 py-1.5 rounded text-xs z-50 max-w-[280px] shadow-lg border border-border pointer-events-none"
         >
-          {displayName}
-          {viewersCount !== undefined && ` • ${formatViewers(viewersCount, language)}`}
-          {guestNames && <div className="text-muted">{t("collab.with")} {guestNames}</div>}
+          {cardTitle && <div className="font-semibold leading-snug line-clamp-2 break-words">{cardTitle}</div>}
+          {!isSidebarOpen && (
+            <div className="mt-0.5 text-muted">
+              {displayName}
+              {viewersCount !== undefined && ` • ${formatViewers(viewersCount, language)}`}
+            </div>
+          )}
+          {guestNames && (
+            <div className="mt-0.5 text-muted">
+              {isSidebarOpen ? t("collab.liveWith", { names: guestNames }) : `${t("collab.with")} ${guestNames}`}
+            </div>
+          )}
+          {isSidebarOpen && <div className={cn("text-muted text-[11px]", (cardTitle || guestNames) && "mt-1")}>{hint}</div>}
         </div>
       )}
 
