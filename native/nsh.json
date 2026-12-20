@@ -1,0 +1,9 @@
+{
+  "name": "Secousse NSH",
+  "id": "com.kernoeb.secousse.nsh",
+  "version": "0.0.1",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "appearance": "dark"
+}
