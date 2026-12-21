@@ -14,7 +14,7 @@ const MAX_PENDING_ECHO: usize = 20;
 static ECHO_SEQ: AtomicU64 = AtomicU64::new(0);
 
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct EmoteRange {
     pub id: String,
     pub start: usize,

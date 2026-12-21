@@ -1,58 +1,184 @@
-//! The chat of the focused channel, on the right.
+//! The chat of the focused channel, on the right, as the Tauri app's
+//! `Chat.tsx` and `useChat.ts`.
 //!
 //! One loop takes every chat event from `core` and files it by channel, so a
 //! pop-out and the main window can show the same channel from one connection.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use nsh_core::element::input;
+use nsh_core::platform::HourCycle;
 use nsh_core::prelude::*;
 use nsh_icon_lucide::Lucide;
-use secousse_core::{ChatEvent, ChatMessage};
+use secousse_core::{ChatClear, ChatEvent, ChatMessage, EmoteRange, ReplyParent};
 
+use crate::i18n::{t, tf};
 use crate::state::Ctx;
-use crate::i18n::t;
-use crate::style::{BORDER, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, tl};
+use crate::style::{BASE, BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, ca, tl};
 use crate::widgets::{lucide, tip};
 
 /// As the Tauri app: older lines are dropped.
 const MAX_LINES: usize = 300;
-pub const EMOTE_HEIGHT: f32 = 28.0;
+/// How many message ids are kept to drop duplicates, as `useChat`.
+const SEEN_MAX: usize = 500;
+/// A dropped socket is usually back within seconds: try once quickly, then
+/// every 10 seconds while the channel stays open.
+const FIRST_RECONNECT: Duration = Duration::from_secs(2);
+const RETRY_DELAY: Duration = Duration::from_secs(10);
+/// Back within this many points of the bottom, the chat follows again.
+const SCROLL_NOISE: f32 = 16.0;
+/// Tailwind's `h-6`.
+pub const EMOTE_HEIGHT: f32 = 24.0;
 const WIDTH: f32 = 340.0;
+/// The Tauri app's colour for users who never picked one.
+const NO_COLOR: u32 = 0xff_82_80;
+/// `leading-tight` of 13-point text.
+const LINE_HEIGHT: f32 = 16.25;
+/// The subscriber id of the main window.
+const MAIN: &str = "main";
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Part {
-    Text(String),
-    Emote { name: String, url: String },
+/// Why a message shows greyed out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deletion {
+    Message,
+    Timeout,
+    Ban,
+    Clear,
 }
 
-#[derive(Debug, PartialEq)]
+impl Deletion {
+    pub fn of(clear: &ChatClear) -> Deletion {
+        if clear.target_msg_id.is_some() {
+            Deletion::Message
+        } else if clear.target_user_id.is_none() && clear.target_login.is_none() {
+            Deletion::Clear
+        } else if clear.ban_duration.is_some() {
+            Deletion::Timeout
+        } else {
+            Deletion::Ban
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Deletion::Message => "chat.deletedMessage",
+            Deletion::Timeout => "chat.deletedTimeout",
+            Deletion::Ban => "chat.deletedBan",
+            Deletion::Clear => "chat.deletedClear",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Line {
-    /// Unique in the list: Twitch's id, or a counter for lines without one.
+    /// Unique in the list: the row's identity.
     pub key: u64,
     pub id: String,
     pub name: String,
     pub login: String,
-    pub color: u32,
-    pub parts: Vec<Part>,
+    pub user_id: String,
+    pub color: Option<u32>,
+    pub badges: Vec<(String, String)>,
+    pub message: String,
+    pub emotes: Vec<EmoteRange>,
+    pub reply: Option<ReplyParent>,
+    /// When it came, as the Tauri app shows it.
+    pub time: String,
     pub system: bool,
-    pub deleted: bool,
+    pub deleted: Option<Deletion>,
 }
 
-/// Emote names to URLs: the global sets, and each channel's, by channel id.
-#[derive(Clone, Copy)]
-pub struct Emotes {
-    global: Signal<Rc<HashMap<String, String>>>,
-    channels: Signal<HashMap<String, Rc<HashMap<String, String>>>>,
+impl Line {
+    /// Notices, local echoes (`self-N`) and messages without an IRC id have
+    /// nothing Twitch could attach a reply to.
+    pub fn can_reply(&self) -> bool {
+        !self.system && self.deleted.is_none() && !self.id.is_empty() && !self.id.starts_with("self-")
+    }
+
+    /// Whether `clear` removes this line. Our own echoes carry no user id, so
+    /// a timeout of ourselves matches on the login.
+    pub fn hit_by(&self, clear: &ChatClear, kind: Deletion) -> bool {
+        if self.system || self.deleted.is_some() {
+            return false;
+        }
+        match kind {
+            Deletion::Clear => true,
+            Deletion::Message => clear.target_msg_id.as_deref() == Some(self.id.as_str()),
+            Deletion::Timeout | Deletion::Ban => {
+                clear.target_user_id.as_deref().is_some_and(|id| !id.is_empty() && id == self.user_id)
+                    || clear.target_login.as_deref().is_some_and(|l| !l.is_empty() && l.eq_ignore_ascii_case(&self.login))
+            }
+        }
+    }
+
+    fn reply_parent(&self) -> ReplyParent {
+        ReplyParent {
+            msg_id: self.id.clone(),
+            user_login: if self.login.is_empty() { self.name.to_lowercase() } else { self.login.clone() },
+            display_name: self.name.clone(),
+            body: self.message.clone(),
+        }
+    }
+}
+
+/// The last message ids seen in a channel, oldest first.
+#[derive(Default)]
+pub struct Seen {
+    ids: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl Seen {
+    /// Whether `id` is new; remembers it.
+    pub fn first_time(&mut self, id: &str) -> bool {
+        if id.is_empty() {
+            return true;
+        }
+        if !self.ids.insert(id.to_owned()) {
+            return false;
+        }
+        self.order.push_back(id.to_owned());
+        if self.order.len() > SEEN_MAX
+            && let Some(old) = self.order.pop_front()
+        {
+            self.ids.remove(&old);
+        }
+        true
+    }
+}
+
+/// A channel's own emotes and badges.
+#[derive(Default, PartialEq)]
+pub struct ChannelSets {
+    /// 7TV, BTTV and FFZ, by name.
+    third: HashMap<String, String>,
+    /// Twitch's (subscriber emotes), by name. Needs a login.
+    twitch: HashMap<String, String>,
+    /// `setID/version` to image.
+    badges: HashMap<String, String>,
 }
 
 #[derive(Clone, Copy)]
 pub struct Hub {
+    /// Newest first: row 0 of the inverted list is at the bottom.
     pub lines: Signal<HashMap<String, VecDeque<Rc<Line>>>>,
     pub connected: Signal<HashMap<String, bool>>,
-    pub emotes: Emotes,
+    seen: Stored<HashMap<String, Seen>>,
+    /// The channels a view shows: only they reconnect.
+    wanted: Stored<HashSet<String>>,
+    /// The main window's channel, and whether it was joined logged in. Kept
+    /// here, not in the panel, which leaving fullscreen makes anew.
+    joined: Stored<Option<(String, bool)>>,
+    /// 7TV and BTTV globals, by name.
+    global_third: Signal<Rc<HashMap<String, String>>>,
+    /// Twitch's globals (Kappa, LUL), by name. Needs a login.
+    global_twitch: Signal<Rc<HashMap<String, String>>>,
+    global_badges: Signal<Rc<HashMap<String, String>>>,
+    /// By channel id.
+    channels: Signal<HashMap<String, Rc<ChannelSets>>>,
 }
 
 /// Where `core` sends every channel's chat events: one loop of the UI reads them.
@@ -69,194 +195,322 @@ impl Hub {
         let hub = Hub {
             lines: signal(HashMap::new()),
             connected: signal(HashMap::new()),
-            emotes: Emotes { global: signal(Rc::default()), channels: signal(HashMap::new()) },
+            seen: stored(HashMap::new()),
+            wanted: stored(HashSet::new()),
+            joined: stored(None),
+            global_third: signal(Rc::default()),
+            global_twitch: signal(Rc::default()),
+            global_badges: signal(Rc::default()),
+            channels: signal(HashMap::new()),
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let _ = EVENTS.set(tx);
         spawn(async move {
             while let Some(first) = rx.recv().await {
-                let mut batch = vec![first];
+                let mut events = vec![first];
                 while let Ok(e) = rx.try_recv() {
-                    batch.push(e);
+                    events.push(e);
                 }
-                hub.take(ctx, batch);
+                hub.take(events);
             }
         });
         spawn(async move {
             if let Ok(list) = secousse_core::spawn(secousse_core::emotes::fetch_global_emotes()).await {
-                hub.emotes.global.set(Rc::new(list.into_iter().map(|e| (e.name, e.url)).collect()));
+                hub.global_third.set(Rc::new(list.into_iter().map(|e| (e.name, e.url)).collect()));
+            }
+        });
+        spawn(async move {
+            if let Ok(Ok(data)) = secousse_core::spawn(async { secousse_core::client().get_global_badges().await }).await {
+                hub.global_badges.set(Rc::new(badge_map(data.get("badges"))));
+            }
+        });
+        // Twitch's own emotes need a login: read them once there is one.
+        let had = stored(false);
+        effect(move || {
+            let logged_in = ctx.me.with(Option::is_some);
+            if logged_in && !had.replace(true) {
+                untracked(|| hub.load_twitch_globals());
             }
         });
         hub
     }
 
-    fn take(self, ctx: Ctx, batch: Vec<ChatEvent>) {
-        batch_updates(|| {
-            for e in batch {
+    fn load_twitch_globals(self) {
+        let globals = self.global_twitch;
+        spawn(async move {
+            match secousse_core::spawn(async { secousse_core::client().get_twitch_global_emotes().await }).await {
+                Ok(Ok(data)) => globals.set(Rc::new(twitch_emote_map(&data))),
+                Ok(Err(e)) => log::warn!("Twitch global emotes: {e:#}"),
+                Err(e) => log::warn!("Twitch global emotes: {e}"),
+            }
+        });
+    }
+
+    fn take(self, events: Vec<ChatEvent>) {
+        batch(|| {
+            for e in events {
                 match e {
                     ChatEvent::Message(m) => {
-                        let line = Rc::new(self.line(ctx, &m));
-                        self.lines.update(|all| {
-                            let v = all.entry(m.channel.clone()).or_default();
-                            v.push_front(line);
-                            v.truncate(MAX_LINES);
-                        });
+                        let new = self.seen.with(|s| s.entry(m.channel.clone()).or_default().first_time(&m.id));
+                        if new {
+                            self.push(&m.channel.clone(), line_of(m));
+                        }
                     }
                     ChatEvent::Notice(n) => {
-                        let line = Rc::new(Line {
+                        let line = Line {
                             key: next_key(),
                             id: String::new(),
                             name: String::new(),
                             login: String::new(),
-                            color: MUTED,
-                            parts: vec![Part::Text(n.message)],
+                            user_id: String::new(),
+                            color: None,
+                            badges: Vec::new(),
+                            message: n.message,
+                            emotes: Vec::new(),
+                            reply: None,
+                            time: clock_now(),
                             system: true,
-                            deleted: false,
-                        });
-                        self.lines.update(|all| all.entry(n.channel).or_default().push_front(line));
+                            deleted: None,
+                        };
+                        self.push(&n.channel, line);
                     }
-                    ChatEvent::Clear(cl) => {
-                        self.lines.update(|all| {
-                            let Some(v) = all.get_mut(&cl.channel) else { return };
-                            for l in v.iter_mut() {
-                                let hit = match (&cl.target_msg_id, &cl.target_login) {
-                                    (Some(id), _) => &l.id == id,
-                                    (None, Some(login)) => &l.login == login,
-                                    (None, None) => !l.system,
-                                };
-                                if hit && !l.deleted {
-                                    let mut d = Line { key: l.key, id: l.id.clone(), name: l.name.clone(), login: l.login.clone(), color: l.color, parts: l.parts.clone(), system: l.system, deleted: true };
-                                    d.key = l.key;
-                                    *l = Rc::new(d);
-                                }
-                            }
-                        });
-                    }
+                    ChatEvent::Clear(cl) => self.clear(&cl),
                     ChatEvent::Disconnected(ch) => {
                         self.connected.update(|m| {
                             m.insert(ch.clone(), false);
                         });
-                        // As the Tauri app: try again after 2 seconds.
-                        set_timeout(std::time::Duration::from_secs(2), move || self.join(&ch, "main"));
+                        let hub = self;
+                        set_timeout(FIRST_RECONNECT, move || hub.connect(ch));
                     }
                 }
             }
         });
     }
 
-    fn line(self, ctx: Ctx, m: &ChatMessage) -> Line {
-        let channel_id = ctx.info.with_untracked(|i| i.get(&m.channel).map(|c| c.id.clone())).unwrap_or_default();
-        let global = self.emotes.global.get_untracked();
-        let local = self.emotes.channels.with_untracked(|c| c.get(&channel_id).cloned()).unwrap_or_default();
-        Line {
-            key: next_key(),
-            id: m.id.clone(),
-            name: m.user.clone(),
-            login: m.login.clone(),
-            color: m.color.as_deref().and_then(parse_hex).unwrap_or_else(|| name_color(&m.login)),
-            parts: parts(&m.message, &m.emotes, &global, &local),
-            system: false,
-            deleted: false,
-        }
-    }
-
-    pub fn join(self, channel: &str, subscriber: &str) {
-        let Some(tx) = EVENTS.get().cloned() else { return };
-        let (ch, sub) = (channel.to_owned(), subscriber.to_owned());
-        let connected = self.connected;
-        spawn(async move {
-            let c = ch.clone();
-            let res = secousse_core::spawn(async move { secousse_core::join_chat(&c, &sub, tx).await }).await;
-            let ok = matches!(res, Ok(Ok(())));
-            if !ok {
-                log::warn!("chat: cannot join #{ch}");
-            }
-            connected.update(|m| {
-                m.insert(ch, ok);
-            });
+    fn push(self, channel: &str, line: Line) {
+        let line = Rc::new(line);
+        self.lines.update(|all| {
+            let v = all.entry(channel.to_owned()).or_default();
+            v.push_front(line);
+            v.truncate(MAX_LINES);
         });
     }
 
-    pub fn leave(self, channel: &str, subscriber: &str) {
-        let (ch, sub) = (channel.to_owned(), subscriber.to_owned());
-        secousse_core::spawn(async move { secousse_core::leave_chat(&ch, &sub).await });
-    }
-
-    /// Loads a channel's 7TV, BTTV and FFZ emotes once.
-    pub fn load_emotes(self, channel_id: &str) {
-        if channel_id.is_empty() || self.emotes.channels.with_untracked(|c| c.contains_key(channel_id)) {
+    /// Deleted messages stay, greyed out. Only the matching rows get a new
+    /// value.
+    fn clear(self, cl: &ChatClear) {
+        let kind = Deletion::of(cl);
+        let hit = self.lines.with_untracked(|all| all.get(&cl.channel).is_some_and(|v| v.iter().any(|l| l.hit_by(cl, kind))));
+        if !hit {
             return;
         }
-        let id = channel_id.to_owned();
-        self.emotes.channels.update(|c| {
-            c.insert(id.clone(), Rc::default());
+        self.lines.update(|all| {
+            let Some(v) = all.get_mut(&cl.channel) else { return };
+            for l in v.iter_mut() {
+                if l.hit_by(cl, kind) {
+                    let mut d = Line::clone(l);
+                    d.deleted = Some(kind);
+                    *l = Rc::new(d);
+                }
+            }
         });
-        let channels = self.emotes.channels;
+    }
+
+    /// Starts showing `channel`: an empty list, then its live messages.
+    pub fn open(self, channel: &str) {
+        self.wanted.with(|w| w.insert(channel.to_owned()));
+        self.lines.update(|all| {
+            all.remove(channel);
+        });
+        self.seen.with(|s| s.remove(channel));
+        self.connect(channel.to_owned());
+    }
+
+    pub fn close(self, channel: &str) {
+        self.wanted.with(|w| w.remove(channel));
+        let ch = channel.to_owned();
+        secousse_core::spawn(async move { secousse_core::leave_chat(&ch, MAIN).await });
+    }
+
+    /// Joins, and tries again every 10 seconds while the channel is wanted.
+    /// Joining a live connection only adds us to it; a dead one, or one made
+    /// with another login, is rebuilt.
+    fn connect(self, ch: String) {
+        if !self.wanted.with(|w| w.contains(&ch)) {
+            return;
+        }
+        let Some(tx) = EVENTS.get().cloned() else { return };
+        self.connected.update(|m| {
+            m.insert(ch.clone(), false);
+        });
         spawn(async move {
-            let i = id.clone();
-            let res = secousse_core::spawn(async move {
-                let (a, b, f) = tokio::join!(
-                    secousse_core::emotes::fetch_7tv_emotes(&i),
-                    secousse_core::emotes::fetch_bttv_emotes(&i),
-                    secousse_core::emotes::fetch_ffz_emotes(&i),
-                );
-                a.into_iter().chain(b).chain(f).map(|e| (e.name, e.url)).collect::<HashMap<_, _>>()
-            })
-            .await;
-            if let Ok(map) = res {
-                channels.update(|c| {
-                    c.insert(id, Rc::new(map));
+            let c = ch.clone();
+            let res = secousse_core::spawn(async move { secousse_core::join_chat(&c, MAIN, tx).await }).await;
+            let err = match res {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(e) = err {
+                log::warn!("chat: cannot join #{ch}: {e}");
+                set_timeout(RETRY_DELAY, move || self.connect(ch));
+            } else {
+                self.connected.update(|m| {
+                    m.insert(ch, true);
                 });
             }
         });
     }
+
+    /// Loads a channel's emotes and badges once.
+    pub fn load_channel(self, channel_id: &str, logged_in: bool) {
+        if channel_id.is_empty() || self.channels.with_untracked(|c| c.contains_key(channel_id)) {
+            return;
+        }
+        let id = channel_id.to_owned();
+        self.channels.update(|c| {
+            c.insert(id.clone(), Rc::default());
+        });
+        let channels = self.channels;
+        spawn(async move {
+            let i = id.clone();
+            let res = secousse_core::spawn(async move {
+                let client = secousse_core::client();
+                let twitch = async {
+                    if logged_in { client.get_twitch_channel_emotes(&i).await.ok() } else { None }
+                };
+                let (a, b, f, badges, twitch) = tokio::join!(
+                    secousse_core::emotes::fetch_7tv_emotes(&i),
+                    secousse_core::emotes::fetch_bttv_emotes(&i),
+                    secousse_core::emotes::fetch_ffz_emotes(&i),
+                    client.get_channel_badges(&i),
+                    twitch,
+                );
+                ChannelSets {
+                    third: a.into_iter().chain(b).chain(f).map(|e| (e.name, e.url)).collect(),
+                    twitch: twitch.map_or_default(|d| twitch_emote_map(&d)),
+                    badges: badges.map_or_default(|d| badge_map(d.pointer("/user/broadcastBadges"))),
+                }
+            })
+            .await;
+            if let Ok(sets) = res {
+                channels.update(|c| {
+                    c.insert(id, Rc::new(sets));
+                });
+            }
+        });
+    }
+
+    /// The URL of the emote called `word`: the channel's sets first, then the
+    /// globals, as the Tauri app merges them.
+    fn emote(self, channel_id: &str, word: &str) -> Option<String> {
+        let local = self.channels.with(|c| c.get(channel_id).and_then(|s| s.third.get(word).or_else(|| s.twitch.get(word)).cloned()));
+        local
+            .or_else(|| self.global_third.with(|g| g.get(word).cloned()))
+            .or_else(|| self.global_twitch.with(|g| g.get(word).cloned()))
+    }
+
+    fn badge(self, channel_id: &str, set: &str, version: &str) -> Option<String> {
+        let key = format!("{set}/{version}");
+        self.channels
+            .with(|c| c.get(channel_id).and_then(|s| s.badges.get(&key).cloned()))
+            .or_else(|| self.global_badges.with(|g| g.get(&key).cloned()))
+    }
 }
 
-fn batch_updates(f: impl FnOnce()) {
-    batch(f);
+fn line_of(m: ChatMessage) -> Line {
+    Line {
+        key: next_key(),
+        id: m.id,
+        name: m.user,
+        login: m.login,
+        user_id: m.user_id,
+        color: m.color.as_deref().and_then(parse_hex),
+        badges: m.badges,
+        message: m.message,
+        emotes: m.emotes,
+        reply: m.reply,
+        time: clock_now(),
+        system: false,
+        deleted: None,
+    }
+}
+
+/// `setID/version` to image URL, from GQL's badge list.
+fn badge_map(list: Option<&serde_json::Value>) -> HashMap<String, String> {
+    list.and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            let set = b.get("setID")?.as_str()?;
+            let version = b.get("version")?.as_str()?;
+            let url = b.get("imageURL")?.as_str()?;
+            Some((format!("{set}/{version}"), url.to_owned()))
+        })
+        .collect()
+}
+
+/// Name to image URL, from Helix's emote list.
+fn twitch_emote_map(data: &serde_json::Value) -> HashMap<String, String> {
+    data.get("data")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.get("name")?.as_str().filter(|s| !s.is_empty())?;
+            let url = e.pointer("/images/url_2x").or_else(|| e.pointer("/images/url_1x"))?.as_str()?;
+            Some((name.to_owned(), url.to_owned()))
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Text(String),
+    Emote { name: String, url: String },
 }
 
 /// Splits a message into text and emotes. Twitch's own come as code point
 /// ranges; the others are words matched by name.
-pub fn parts(
-    message: &str,
-    ranges: &[secousse_core::EmoteRange],
-    global: &HashMap<String, String>,
-    local: &HashMap<String, String>,
-) -> Vec<Part> {
+pub fn parts(message: &str, ranges: &[EmoteRange], emote: impl Fn(&str) -> Option<String>) -> Vec<Part> {
     let chars: Vec<char> = message.chars().collect();
     let mut twitch: Vec<(usize, usize, &str)> = ranges.iter().map(|r| (r.start, r.end, r.id.as_str())).collect();
     twitch.sort_unstable();
     let mut out: Vec<Part> = Vec::new();
-    let mut words = String::new();
-    let flush_words = |words: &mut String, out: &mut Vec<Part>| {
-        if words.is_empty() {
-            return;
-        }
-        for (i, w) in words.split(' ').enumerate() {
-            if i > 0 {
-                push_text(out, " ");
+    let words = |s: &str, out: &mut Vec<Part>| {
+        let mut word = String::new();
+        let flush = |word: &mut String, out: &mut Vec<Part>| {
+            if word.is_empty() {
+                return;
             }
-            match local.get(w).or_else(|| global.get(w)) {
-                Some(url) => out.push(Part::Emote { name: w.to_owned(), url: url.clone() }),
-                None => push_text(out, w),
+            match emote(word) {
+                Some(url) => out.push(Part::Emote { name: std::mem::take(word), url }),
+                None => push_text(out, &std::mem::take(word)),
+            }
+        };
+        for ch in s.chars() {
+            if ch.is_whitespace() {
+                flush(&mut word, out);
+                push_text(out, ch.encode_utf8(&mut [0; 4]));
+            } else {
+                word.push(ch);
             }
         }
-        words.clear();
+        flush(&mut word, out);
     };
     let mut at = 0;
     for (start, end, id) in twitch {
         if start < at || end >= chars.len() || start > end {
             continue;
         }
-        words.extend(chars.get(at..start).unwrap_or_default());
-        flush_words(&mut words, &mut out);
+        let before: String = chars.get(at..start).unwrap_or_default().iter().collect();
+        words(&before, &mut out);
         let name: String = chars.get(start..=end).unwrap_or_default().iter().collect();
         out.push(Part::Emote { name, url: format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0") });
         at = end + 1;
     }
-    words.extend(chars.get(at..).unwrap_or_default());
-    flush_words(&mut words, &mut out);
+    let rest: String = chars.get(at..).unwrap_or_default().iter().collect();
+    words(&rest, &mut out);
     out
 }
 
@@ -272,42 +526,239 @@ fn parse_hex(s: &str) -> Option<u32> {
     u32::from_str_radix(s.strip_prefix('#')?, 16).ok()
 }
 
-/// Twitch's colours for users who never picked one, chosen by name.
-fn name_color(login: &str) -> u32 {
-    const DEFAULTS: [u32; 15] = [
-        0xff_00_00, 0x00_00_ff, 0x00_80_00, 0xb2_22_22, 0xff_7f_50, 0x9a_cd_32, 0xff_45_00, 0x2e_8b_57,
-        0xda_a5_20, 0xd2_69_1e, 0x5f_9e_a0, 0x1e_90_ff, 0xff_69_b4, 0x8a_2b_e2, 0x00_ff_7f,
-    ];
-    let sum: usize = login.bytes().map(usize::from).sum();
-    DEFAULTS.get(sum % DEFAULTS.len()).copied().unwrap_or(TWITCH)
+/// Whether `message` names `login`, alone or as `@login`, as the Tauri
+/// app's `(?:^|[^\w])@?login(?!\w)`, case ignored.
+pub fn mentions(message: &str, login: &str) -> bool {
+    if login.is_empty() {
+        return false;
+    }
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let hay = message.as_bytes();
+    let needle = login.as_bytes();
+    let n = needle.len();
+    (0..hay.len().saturating_sub(n - 1)).any(|i| {
+        hay.get(i..i + n).is_some_and(|w| w.eq_ignore_ascii_case(needle))
+            && (i == 0 || hay.get(i - 1).is_some_and(|&b| !word(b)))
+            && hay.get(i + n).is_none_or(|&b| !word(b))
+    })
 }
 
-/// The chat column, or the thin bar that opens it.
-pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
-    let open = move || ctx.prefs.with(|p| p.chat_open);
-    // The focused channel's chat: join the new one, leave the old one.
-    let joined: Rc<std::cell::RefCell<Option<String>>> = Rc::default();
-    effect(move || {
-        let now = ctx.focused();
-        let mut joined = joined.borrow_mut();
-        if now == *joined {
+/// What goes to Twitch: the text trimmed, and a reply starts with the
+/// parent's mention, as Twitch's own client sends it. None: nothing to send.
+pub fn outgoing_text(draft: &str, reply: Option<&ReplyParent>) -> Option<String> {
+    let text = draft.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let Some(r) = reply else { return Some(text.to_owned()) };
+    let mention = format!("@{} ", r.user_login);
+    let has = text.get(..mention.len()).is_some_and(|h| h.eq_ignore_ascii_case(&mention));
+    Some(if text.starts_with('/') || has { text.to_owned() } else { format!("{mention}{text}") })
+}
+
+/// `toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })`.
+pub fn clock(hour: i8, minute: i8, cycle: HourCycle) -> String {
+    match cycle {
+        HourCycle::H23 => format!("{hour:02}:{minute:02}"),
+        HourCycle::H24 => format!("{:02}:{minute:02}", if hour == 0 { 24 } else { hour }),
+        HourCycle::H11 | HourCycle::H12 => {
+            let half = if hour < 12 { "AM" } else { "PM" };
+            let h = hour % 12;
+            let h = if h == 0 && cycle == HourCycle::H12 { 12 } else { h };
+            format!("{h:02}:{minute:02} {half}")
+        }
+    }
+}
+
+fn clock_now() -> String {
+    let now = jiff::ZonedDateTime::now();
+    clock(now.hour(), now.minute(), locale_settings().hour_cycle)
+}
+
+/// What one chat panel shows and holds: its scroll and its composer.
+#[derive(Clone, Copy)]
+struct Panel {
+    ctx: Ctx,
+    hub: Hub,
+    /// Pinned to the newest message.
+    following: Signal<bool>,
+    /// While the user reads older lines, the rows stay as they were: nothing
+    /// added, nothing dropped, so what they read does not move.
+    snapshot: Signal<Option<Rc<Vec<Rc<Line>>>>>,
+    /// A wheel or drag just moved the list: a scroll away from the bottom
+    /// is the user's, not a new row's.
+    user_scroll: Stored<bool>,
+    reply_to: Signal<Option<ReplyParent>>,
+    draft: Signal<String>,
+    list: ElementRef,
+    field: ElementRef,
+}
+
+impl Panel {
+    fn channel(self) -> Option<String> {
+        self.ctx.focused()
+    }
+
+    fn channel_id(self) -> String {
+        self.channel().and_then(|ch| self.ctx.info.with(|i| i.get(&ch).map(|c| c.id.clone()))).unwrap_or_default()
+    }
+
+    fn logged_in(self) -> bool {
+        self.ctx.me.with(Option::is_some)
+    }
+
+    fn connected(self) -> bool {
+        self.channel().is_some_and(|ch| self.hub.connected.with(|m| m.get(&ch).copied().unwrap_or(false)))
+    }
+
+    fn live_len(self) -> usize {
+        self.channel().map_or(0, |ch| self.hub.lines.with(|m| m.get(&ch).map_or(0, VecDeque::len)))
+    }
+
+    fn rows(self) -> usize {
+        self.snapshot.with(|s| s.as_ref().map(|v| v.len())).unwrap_or_else(|| self.live_len())
+    }
+
+    fn row(self, i: usize) -> Option<Rc<Line>> {
+        let ch = self.channel()?;
+        let frozen = self.snapshot.with(|s| s.as_ref().and_then(|v| v.get(i).cloned()));
+        match frozen {
+            // A frozen row still shows moderation.
+            Some(l) => Some(
+                self.hub
+                    .lines
+                    .with(|m| m.get(&ch).and_then(|v| v.iter().find(|x| x.key == l.key && x.deleted.is_some()).cloned()))
+                    .unwrap_or(l),
+            ),
+            None if self.snapshot.with(Option::is_some) => None,
+            None => self.hub.lines.with(|m| m.get(&ch).and_then(|v| v.get(i).cloned())),
+        }
+    }
+
+    fn keys(self) -> Vec<u64> {
+        if let Some(v) = self.snapshot.get() {
+            return v.iter().map(|l| l.key).collect();
+        }
+        self.channel()
+            .map_or_default(|ch| self.hub.lines.with(|m| m.get(&ch).map_or_default(|v| v.iter().map(|l| l.key).collect())))
+    }
+
+    fn freeze(self) {
+        if !self.following.get_untracked() {
             return;
         }
-        if let Some(old) = joined.take() {
-            hub.leave(&old, "main");
+        let live = self
+            .channel()
+            .and_then(|ch| self.hub.lines.with_untracked(|m| m.get(&ch).map(|v| v.iter().cloned().collect::<Vec<_>>())))
+            .unwrap_or_default();
+        batch(|| {
+            self.following.set(false);
+            self.snapshot.set(Some(Rc::new(live)));
+        });
+    }
+
+    fn follow(self) {
+        if self.following.get_untracked() {
+            return;
         }
-        if let Some(ch) = &now {
-            hub.join(ch, "main");
+        batch(|| {
+            self.following.set(true);
+            self.snapshot.set(None);
+        });
+        let list = self.list;
+        set_timeout(Duration::from_millis(16), move || list.scroll_to_index(0, percentage(1.0), Points(0.0), false));
+    }
+
+    fn on_scroll(self, e: &ScrollEvent) {
+        let from_bottom = e.content_size.height.0 - e.offset.y.0 - e.size.height.0;
+        if self.following.get_untracked() {
+            if from_bottom > SCROLL_NOISE && self.user_scroll.get() {
+                self.freeze();
+            }
+        } else if from_bottom < SCROLL_NOISE {
+            self.follow();
         }
-        *joined = now;
-    });
-    // Its emotes, once its id is known.
+    }
+
+    fn start_reply(self, l: &Line) {
+        self.reply_to.set(Some(l.reply_parent()));
+        self.field.focus();
+    }
+
+    fn send(self) {
+        let Some(ch) = self.channel() else { return };
+        if !self.logged_in() || !self.connected() {
+            return;
+        }
+        let reply = self.reply_to.get_untracked();
+        let Some(text) = outgoing_text(&self.draft.get_untracked(), reply.as_ref()) else { return };
+        batch(|| {
+            self.draft.set(String::new());
+            self.reply_to.set(None);
+        });
+        secousse_core::spawn(async move {
+            if let Err(e) = secousse_core::send_chat(&ch, &text, reply).await {
+                log::warn!("chat: cannot send: {e:#}");
+            }
+        });
+    }
+}
+
+/// The chat column, or the button that opens it.
+pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
+    let p = Panel {
+        ctx,
+        hub,
+        following: signal(true),
+        snapshot: signal(None),
+        user_scroll: stored(false),
+        reply_to: signal(None),
+        draft: signal(String::new()),
+        list: element_ref(),
+        field: element_ref(),
+    };
+    // The focused channel's chat: join the new one, leave the old one. Not
+    // before the stored login is checked, or an anonymous socket would be
+    // built and rebuilt a moment later; a login change rebuilds it, since an
+    // anonymous one cannot send.
+    let joined = hub.joined;
     effect(move || {
-        let id = ctx.focused().and_then(|ch| ctx.info.with(|i| i.get(&ch).map(|c| c.id.clone())));
-        if let Some(id) = id {
-            untracked(|| hub.load_emotes(&id));
+        let ch = ctx.focused();
+        let resolved = ctx.auth_resolved.get();
+        let logged_in = ctx.me.with(Option::is_some);
+        if !resolved {
+            return;
         }
+        let now = ch.map(|c| (c, logged_in));
+        let before = joined.replace(now.clone());
+        if before == now {
+            return;
+        }
+        untracked(|| match (before, now) {
+            (Some((old, _)), Some((new, _))) if old == new => hub.connect(new),
+            (old, new) => {
+                if let Some((old, _)) = old {
+                    hub.close(&old);
+                }
+                // A reply or a frozen list belongs to the channel it was made in.
+                batch(|| {
+                    p.reply_to.set(None);
+                    p.snapshot.set(None);
+                    p.following.set(true);
+                });
+                if let Some((new, _)) = new {
+                    hub.open(&new);
+                }
+            }
+        });
     });
+    // Its emotes and badges, once its id is known.
+    effect(move || {
+        let id = p.channel_id();
+        let logged_in = p.logged_in();
+        untracked(|| hub.load_channel(&id, logged_in));
+    });
+    let open = move || ctx.prefs.with(|pr| pr.chat_open);
     dynamic(move || {
         if !open() {
             return closed(ctx).into_element();
@@ -315,166 +766,346 @@ pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
         view()
             .w(px(WIDTH))
             .flex_none()
+            .relative()
             .bg(c(SURFACE))
             .border_l_1()
             .border_color(c(BORDER))
             .child(header(ctx))
-            .child(messages(ctx, hub))
-            .child(composer(ctx, hub))
+            .child(messages(p))
+            .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
+            .child(composer(p))
             .into_element()
     })
     .into_element()
 }
 
+/// With the chat closed, a button over the video's top right corner.
 fn closed(ctx: Ctx) -> View {
-    view()
-        .w(px(40.0))
-        .flex_none()
-        .items_center()
-        .pt(px(12.0))
-        .bg(c(SURFACE))
-        .border_l_1()
-        .border_color(c(BORDER))
-        .child(
-            view()
-                .p(px(4.0))
-                .rounded(px(6.0))
-                .cursor(Cursor::Pointer)
-                .hover(|s| s.bg(c(HOVER)))
-                .tooltip(tip(t("chat.open")))
-                .on_press(move || ctx.prefs.update(|p| p.chat_open = true))
-                .child(lucide(Lucide::PanelRight, 16.0, FG)),
-        )
+    view().w(px(0.0)).relative().child(
+        view()
+            .absolute()
+            .right(px(16.0))
+            .top(px(16.0))
+            .p(px(8.0))
+            .rounded(px(6.0))
+            .bg(c(TWITCH))
+            .hover(|s| s.bg(c(TWITCH_DARK)))
+            .cursor(Cursor::Pointer)
+            .tooltip(tip(t("chat.open")))
+            .test_id("chat-open")
+            .on_press(move || ctx.prefs.update(|p| p.chat_open = true))
+            .child(lucide(Lucide::PanelLeft, 20.0, WHITE)),
+    )
 }
 
 fn header(ctx: Ctx) -> View {
     view()
-        .h(px(50.0))
+        .h(px(48.0))
         .flex_none()
         .flex_row()
         .items_center()
         .justify_between()
-        .px(px(12.0))
+        .px(px(16.0))
         .border_b_1()
         .border_color(c(BORDER))
         .child(
             view()
-                .p(px(4.0))
+                .p(px(6.0))
                 .rounded(px(6.0))
+                .opacity(0.8)
                 .cursor(Cursor::Pointer)
-                .hover(|s| s.bg(c(HOVER)))
+                .hover(|s| s.bg(c(HOVER)).opacity(1.0))
                 .tooltip(tip(t("chat.close")))
+                .test_id("chat-close")
                 .on_press(move || ctx.prefs.update(|p| p.chat_open = false))
                 .child(lucide(Lucide::PanelRight, 16.0, FG)),
         )
-        .child(text(move || t("chat.title").to_uppercase()).text_size(px(12.0)).text_color(c(MUTED)).font_weight(FontWeight::BOLD))
-        .child(view().w(px(24.0)))
+        .child(
+            text(move || t("chat.title").to_uppercase())
+                .text_size(px(11.0))
+                .letter_spacing(px(1.1))
+                .text_color(c(MUTED))
+                .font_weight(FontWeight::BOLD),
+        )
+        .child(view().p(px(6.0)).opacity(0.8).child(lucide(Lucide::User, 16.0, FG)))
 }
 
-fn messages(ctx: Ctx, hub: Hub) -> AnyElement {
-    let rows = move || ctx.focused().map(|ch| hub.lines.with(|m| m.get(&ch).map(VecDeque::len).unwrap_or(0))).unwrap_or(0);
-    let get = move |i: usize| ctx.focused().and_then(|ch| hub.lines.with(|m| m.get(&ch).and_then(|v| v.get(i).cloned())));
-    list(rows, move |at| {
-        view().px(px(12.0)).py(px(3.0)).child(dynamic(move || match get(at.index()) {
-            Some(l) => line_view(&l),
-            None => text(""),
+fn messages(p: Panel) -> AnyElement {
+    list(move || p.rows(), move |at| {
+        view().child(dynamic(move || match p.row(at.index()) {
+            Some(l) => row(p, &l),
+            None => view().into_element(),
         }))
     })
     .inverted()
-    .keys(move || {
-        ctx.focused()
-            .map(|ch| hub.lines.with(|m| m.get(&ch).map(|v| v.iter().map(|l| l.key).collect::<Vec<_>>()).unwrap_or_default()))
-            .unwrap_or_default()
+    .keys(move || p.keys())
+    .estimated_item_size(px(20.0))
+    .content_padding(Points(12.0))
+    .scrollbar(move || !p.following.get())
+    .element_ref(&p.list)
+    .test_id("chat-list")
+    .on_wheel(move |_: &WheelEvent| {
+        p.user_scroll.replace(true);
     })
-    .estimated_item_size(px(28.0))
+    .on_scroll_drag_start(move |_: &Point<Points>| {
+        p.user_scroll.replace(true);
+    })
+    .on_scroll(move |e: &ScrollEvent| {
+        p.on_scroll(e);
+        p.user_scroll.replace(false);
+    })
     .flex_1()
+    .min_h(px(0.0))
     .into_element()
 }
 
-fn line_view(l: &Line) -> Text {
-    let base = text("").text_size(px(13.0)).line_height(px(22.0)).text_color(c(if l.deleted || l.system { MUTED } else { FG }));
+fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
     if l.system {
-        return base.italic().child(parts_text(&l.parts));
+        return view()
+            .py(px(2.0))
+            .px(px(8.0))
+            .my(px(2.0))
+            .border_l(px(2.0))
+            .border_color(ca(TWITCH, 0.6))
+            .bg(ca(WHITE, 0.03))
+            .rounded(px(2.0))
+            .select_text()
+            .child(text(l.message.clone()).text_size(px(13.0)).line_height(px(LINE_HEIGHT)).text_color(c(MUTED)).italic())
+            .into_element();
     }
-    let mut t = base
-        .child(text(l.name.clone()).text_color(c(l.color)).font_weight(FontWeight::BOLD))
-        .child(": ");
-    if l.deleted {
-        return t.child(text(crate::i18n::t("chat.deletedMessage")).italic());
+    let self_login = p.ctx.me.with(|m| m.as_ref().map(|m| m.login.to_lowercase()));
+    let mention = self_login.as_deref().is_some_and(|me| {
+        l.login != me && (l.reply.as_ref().is_some_and(|r| r.user_login == me) || mentions(&l.message, me))
+    });
+    let channel_id = p.channel_id();
+    let mut v = view().group().relative().py(px(2.0)).select_text();
+    if mention {
+        v = v
+            .mx(px(-8.0))
+            .pl(px(6.0))
+            .pr(px(8.0))
+            .border_l(px(2.0))
+            .border_color(c(TWITCH))
+            .bg(ca(TWITCH, 0.15))
+            .rounded_r(px(2.0));
     }
-    for p in &l.parts {
-        t = match p {
-            Part::Text(s) => t.child(s.clone()),
-            Part::Emote { url, .. } => t.child(image(url.clone()).h(px(EMOTE_HEIGHT)).align_middle()),
+    if let Some(kind) = l.deleted {
+        v = v.opacity(0.5).tooltip(tip(t(kind.key())));
+    }
+    if let Some(r) = &l.reply {
+        v = v.child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .mb(px(2.0))
+                .min_w(px(0.0))
+                .child(lucide(Lucide::Reply, 12.0, MUTED).flex_none())
+                .child(
+                    text(format!("{} {}", tf("chat.replyContext", &[("name", &r.display_name)]), r.body))
+                        .text_size(px(11.0))
+                        .text_color(c(MUTED))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate(),
+                ),
+        );
+    }
+    v = v.child(message_text(p, l, &channel_id));
+    if p.logged_in() && l.can_reply() {
+        v = v.child(reply_button(p, Line::clone(l)));
+    }
+    v.into_element()
+}
+
+/// Time, badges, name and message, on one wrapping line.
+fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
+    let mut line = text("")
+        .text_size(px(13.0))
+        .line_height(px(LINE_HEIGHT))
+        .text_color(c(FG))
+        .child(text(l.time.clone()).text_size(px(11.0)).text_color(c(MUTED)))
+        .child(space(8.0));
+    let badges: Vec<String> = l.badges.iter().filter_map(|(set, version)| p.hub.badge(channel_id, set, version)).collect();
+    for (i, url) in badges.into_iter().enumerate() {
+        if i > 0 {
+            line = line.child(space(2.0));
+        }
+        line = line.child(image(url).size(px(16.0)).rounded(px(2.0)).align_middle());
+    }
+    line = line
+        .child(space(4.0))
+        .child(text(format!("{}:", l.name)).font_weight(FontWeight::BOLD).text_color(c(l.color.unwrap_or(NO_COLOR))))
+        .child(space(8.0));
+    let deleted = l.deleted.is_some();
+    let mut body = text("");
+    if deleted {
+        body = body.text_color(c(MUTED));
+    }
+    let hub = p.hub;
+    for part in parts(&l.message, &l.emotes, |w| hub.emote(channel_id, w)) {
+        body = match part {
+            Part::Text(s) => body.child(s),
+            Part::Emote { url, .. } => {
+                let img = image(url).h(px(EMOTE_HEIGHT)).mx(px(2.0)).align_middle();
+                body.child(if deleted { img.grayscale(1.0) } else { img })
+            }
         };
     }
-    t
+    line.child(body)
 }
 
-fn parts_text(parts: &[Part]) -> String {
-    parts
-        .iter()
-        .map(|p| match p {
-            Part::Text(s) => s.as_str(),
-            Part::Emote { name, .. } => name.as_str(),
-        })
-        .collect()
+/// Shows while the pointer is over its row.
+fn reply_button(p: Panel, target: Line) -> View {
+    view()
+        .absolute()
+        .right(px(0.0))
+        .top(px(0.0))
+        .p(px(2.0))
+        .rounded(px(4.0))
+        .bg(c(ELEVATED))
+        .opacity(0.0)
+        .group_hover(|s| s.opacity(1.0))
+        .group_named("reply")
+        .cursor(Cursor::Pointer)
+        .tooltip(tip(t("chat.reply")))
+        .test_id("chat-reply")
+        .on_press(move || p.start_reply(&target))
+        .child(lucide(Lucide::Reply, 14.0, MUTED).group_hover_named("reply", |s| s.text_color(c(WHITE))))
 }
 
-fn composer(ctx: Ctx, _hub: Hub) -> View {
-    let draft = signal(String::new());
-    let logged_in = move || ctx.me.with(Option::is_some);
-    let send = move || {
-        let text = draft.get_untracked();
-        let Some(ch) = ctx.focused() else { return };
-        if text.trim().is_empty() || !logged_in() {
-            return;
-        }
-        draft.set(String::new());
-        secousse_core::spawn(async move {
-            if let Err(e) = secousse_core::send_chat(&ch, &text, None).await {
-                log::warn!("chat: cannot send: {e:#}");
-            }
-        });
-    };
+/// Room between the parts of a line, as the Tauri app's margins.
+fn space(w: f32) -> View {
+    view().w(px(w)).h(px(1.0))
+}
+
+fn scroll_button(p: Panel) -> View {
+    view()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(144.0))
+        .flex_row()
+        .justify_center()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(
+            view()
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded_full()
+                .bg(c(TWITCH))
+                .hover(|s| s.bg(c(TWITCH_DARK)))
+                .shadow_lg()
+                .cursor(Cursor::Pointer)
+                .test_id("chat-scroll-bottom")
+                .on_press(move || p.follow())
+                .child(tl("chat.scrollToBottom", 12.0, WHITE)),
+        )
+}
+
+fn composer(p: Panel) -> View {
+    let usable = move || p.logged_in() && p.connected();
+    let can_send = move || usable() && !p.draft.with(|d| d.trim().is_empty());
     view()
         .flex_none()
         .p(px(12.0))
-        .gap(px(8.0))
         .border_t_1()
         .border_color(c(BORDER))
+        .child(dynamic(move || p.reply_to.get().map(|r| reply_bar(p, &r))))
         .child(
-            input()
-                .h(px(40.0))
-                .px(px(10.0))
-                .text_size(px(14.0))
-                .text_color(c(FG))
-                .bg(c(SURFACE_ALT))
-                .border_1()
-                .border_color(c(BORDER))
-                .rounded(px(6.0))
-                .placeholder(move || t(if logged_in() { "chat.placeholder" } else { "chat.loginToChat" }))
-                .value(move || draft.get())
-                .on_change(move |t: &str| draft.set(t.to_owned()))
-                .on_submit(move |_: &str| send()),
+            view().mb(px(12.0)).child(
+                input()
+                    .element_ref(&p.field)
+                    .test_id("chat-input")
+                    .multiline(true)
+                    .submit_behavior(SubmitBehavior::Submit)
+                    .min_h(px(44.0))
+                    .max_h(px(160.0))
+                    .p(px(8.0))
+                    .text_size(px(14.0))
+                    .line_height(px(20.0))
+                    .text_color(c(FG))
+                    .bg(c(BASE))
+                    .border_1()
+                    .border_color(c(BORDER))
+                    .rounded(px(6.0))
+                    .focus(|s| s.border_color(c(TWITCH)))
+                    .placeholder_color(rgb(MUTED).opacity(0.4).to_hsla())
+                    .placeholder(move || {
+                        t(if !p.logged_in() {
+                            "chat.loginToChat"
+                        } else if !p.connected() {
+                            "chat.connecting"
+                        } else {
+                            "chat.placeholder"
+                        })
+                    })
+                    .readonly(move || !usable())
+                    .opacity(move || if usable() { 1.0_f32 } else { 0.5 })
+                    .value(move || p.draft.get())
+                    .on_change(move |s: &str| p.draft.set(s.to_owned()))
+                    .on_key_press(move |k: &str| {
+                        if k == "Escape" {
+                            p.reply_to.set(None);
+                        }
+                    })
+                    .on_submit(move |_: &str| p.send()),
+            ),
         )
         .child(
-            view().flex_row().justify_end().child(
+            view().flex_row().items_center().justify_end().child(
                 view()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
-                    .px(px(12.0))
+                    .gap(px(8.0))
+                    .px(px(16.0))
                     .py(px(6.0))
                     .rounded(px(6.0))
                     .bg(c(TWITCH))
                     .hover(|s| s.bg(c(TWITCH_DARK)))
-                    .opacity(move || if logged_in() { 1.0_f32 } else { 0.5 })
-                    .cursor(Cursor::Pointer)
-                    .on_press(move || send())
+                    .shadow_lg()
+                    .shadow_color(ca(TWITCH, 0.2))
+                    .opacity(move || if can_send() { 1.0_f32 } else { 0.5 })
+                    .cursor(move || if can_send() { Cursor::Pointer } else { Cursor::NotAllowed })
+                    .test_id("chat-send")
+                    .on_press(move || p.send())
                     .child(lucide(Lucide::Send, 16.0, WHITE))
-                    .child(tl("chat.send", 14.0, WHITE).font_weight(FontWeight::SEMIBOLD)),
+                    .child(tl("chat.send", 13.0, WHITE).font_weight(FontWeight::BOLD)),
             ),
+        )
+}
+
+fn reply_bar(p: Panel, r: &ReplyParent) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .mb(px(8.0))
+        .pl(px(8.0))
+        .pr(px(4.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(c(SURFACE_ALT))
+        .child(lucide(Lucide::Reply, 14.0, MUTED).flex_none())
+        .child(
+            text(tf("chat.replyingTo", &[("name", &r.display_name)]))
+                .text_size(px(12.0))
+                .text_color(c(MUTED))
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate(),
+        )
+        .child(
+            view()
+                .p(px(2.0))
+                .rounded(px(4.0))
+                .group_named("cancel")
+                .hover(|s| s.bg(c(HOVER)))
+                .cursor(Cursor::Pointer)
+                .tooltip(tip(t("chat.cancelReply")))
+                .test_id("chat-cancel-reply")
+                .on_press(move || p.reply_to.set(None))
+                .child(lucide(Lucide::X, 14.0, MUTED).group_hover_named("cancel", |s| s.text_color(c(WHITE)))),
         )
 }
 
@@ -482,15 +1113,16 @@ fn composer(ctx: Ctx, _hub: Hub) -> View {
 mod tests {
     use std::collections::HashMap;
 
-    use super::{Part, parts};
-    use secousse_core::EmoteRange;
+    use nsh_core::platform::HourCycle;
+    use secousse_core::{ChatClear, EmoteRange, ReplyParent};
+
+    use super::{Deletion, Line, Part, Seen, clock, mentions, outgoing_text, parts};
 
     #[test]
     fn splits_twitch_and_named_emotes() {
-        let global: HashMap<String, String> = [("LUL".to_owned(), "g".to_owned())].into();
-        let local: HashMap<String, String> = [("catJAM".to_owned(), "l".to_owned())].into();
+        let named: HashMap<&str, &str> = [("LUL", "g"), ("catJAM", "l")].into();
         let ranges = [EmoteRange { id: "25".into(), start: 3, end: 7 }];
-        let p = parts("hé Kappa LUL catJAM !", &ranges, &global, &local);
+        let p = parts("hé Kappa LUL  catJAM !", &ranges, |w| named.get(w).map(|s| (*s).to_owned()));
         assert_eq!(
             p,
             vec![
@@ -498,10 +1130,110 @@ mod tests {
                 Part::Emote { name: "Kappa".into(), url: "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0".into() },
                 Part::Text(" ".into()),
                 Part::Emote { name: "LUL".into(), url: "g".into() },
-                Part::Text(" ".into()),
+                Part::Text("  ".into()),
                 Part::Emote { name: "catJAM".into(), url: "l".into() },
                 Part::Text(" !".into()),
             ]
         );
+    }
+
+    #[test]
+    fn mention_is_a_whole_word() {
+        assert!(mentions("hi @kernoeb!", "kernoeb"));
+        assert!(mentions("KERNOEB ok", "kernoeb"));
+        assert!(mentions("yo kernoeb", "kernoeb"));
+        assert!(!mentions("kernoeb_bot hi", "kernoeb"));
+        assert!(!mentions("xkernoeb", "kernoeb"));
+        assert!(!mentions("ker", "kernoeb"));
+        assert!(!mentions("anything", ""));
+        assert!(mentions("é kernoeb", "kernoeb"));
+    }
+
+    fn bob() -> ReplyParent {
+        ReplyParent { msg_id: "p".into(), user_login: "bob".into(), display_name: "Bob".into(), body: "hello".into() }
+    }
+
+    #[test]
+    fn reply_starts_with_the_mention_once() {
+        assert_eq!(outgoing_text("  hi ", None).as_deref(), Some("hi"));
+        assert_eq!(outgoing_text("   ", Some(&bob())), None);
+        assert_eq!(outgoing_text("thanks", Some(&bob())).as_deref(), Some("@bob thanks"));
+        assert_eq!(outgoing_text("@Bob thanks", Some(&bob())).as_deref(), Some("@Bob thanks"));
+        assert_eq!(outgoing_text("/me waves", Some(&bob())).as_deref(), Some("/me waves"));
+    }
+
+    #[test]
+    fn duplicates_are_dropped_and_old_ids_forgotten() {
+        let mut s = Seen::default();
+        assert!(s.first_time("a"));
+        assert!(!s.first_time("a"));
+        assert!(s.first_time(""));
+        assert!(s.first_time(""));
+        for i in 0..super::SEEN_MAX {
+            assert!(s.first_time(&i.to_string()));
+        }
+        assert!(s.first_time("a"));
+    }
+
+    fn line(id: &str, login: &str, user_id: &str) -> Line {
+        Line {
+            key: 1,
+            id: id.into(),
+            name: login.into(),
+            login: login.into(),
+            user_id: user_id.into(),
+            color: None,
+            badges: Vec::new(),
+            message: "m".into(),
+            emotes: Vec::new(),
+            reply: None,
+            time: String::new(),
+            system: false,
+            deleted: None,
+        }
+    }
+
+    #[test]
+    fn clears_hit_the_right_lines() {
+        let msg = ChatClear { target_msg_id: Some("m1".into()), target_login: Some("ann".into()), ..Default::default() };
+        assert_eq!(Deletion::of(&msg), Deletion::Message);
+        assert!(line("m1", "ann", "1").hit_by(&msg, Deletion::Message));
+        assert!(!line("m2", "ann", "1").hit_by(&msg, Deletion::Message));
+
+        let timeout = ChatClear { target_user_id: Some("1".into()), target_login: Some("ann".into()), ban_duration: Some(60), ..Default::default() };
+        assert_eq!(Deletion::of(&timeout), Deletion::Timeout);
+        assert!(line("x", "other", "1").hit_by(&timeout, Deletion::Timeout));
+        // Our own echo has no user id: the login matches.
+        assert!(line("self-1", "ann", "").hit_by(&timeout, Deletion::Timeout));
+        assert!(!line("y", "bob", "2").hit_by(&timeout, Deletion::Timeout));
+
+        let ban = ChatClear { target_user_id: Some("1".into()), ..Default::default() };
+        assert_eq!(Deletion::of(&ban), Deletion::Ban);
+
+        let all = ChatClear::default();
+        assert_eq!(Deletion::of(&all), Deletion::Clear);
+        assert!(line("z", "bob", "2").hit_by(&all, Deletion::Clear));
+        let mut notice = line("", "", "");
+        notice.system = true;
+        assert!(!notice.hit_by(&all, Deletion::Clear));
+        let mut gone = line("z", "bob", "2");
+        gone.deleted = Some(Deletion::Message);
+        assert!(!gone.hit_by(&all, Deletion::Clear));
+    }
+
+    #[test]
+    fn only_live_ids_can_be_replied_to() {
+        assert!(line("abc", "a", "1").can_reply());
+        assert!(!line("self-3", "a", "").can_reply());
+        assert!(!line("", "a", "1").can_reply());
+    }
+
+    #[test]
+    fn times_follow_the_hour_cycle() {
+        assert_eq!(clock(15, 4, HourCycle::H23), "15:04");
+        assert_eq!(clock(0, 30, HourCycle::H23), "00:30");
+        assert_eq!(clock(15, 4, HourCycle::H12), "03:04 PM");
+        assert_eq!(clock(0, 30, HourCycle::H12), "12:30 AM");
+        assert_eq!(clock(12, 0, HourCycle::H11), "00:00 PM");
     }
 }
