@@ -95,6 +95,9 @@ struct State {
     initialized: Signal<bool>,
     menu: Signal<bool>,
     loading: Signal<bool>,
+    /// A frame was shown: a later wait shows only the spinner, not the dim
+    /// "Loading stream..." overlay.
+    shown_frame: Signal<bool>,
 }
 
 pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
@@ -111,6 +114,7 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
         initialized: signal(false),
         menu: signal(false),
         loading: signal(true),
+        shown_frame: signal(false),
     };
     // In a grid the focused tile has the sound whatever was saved, so focus
     // moves hold no surprise; alone, the saved mute holds.
@@ -161,8 +165,13 @@ fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: Memo
     let fullscreen = move || fullscreen.filter(|_| !compact.get());
     let idle = Idle::new();
     // A new player: back from offline, or a new broadcast.
-    untracked(|| s.loading.set(true));
-    let show = move || idle.active.get() || s.paused.get() || s.menu.get();
+    untracked(|| {
+        s.loading.set(true);
+        s.shown_frame.set(false);
+    });
+    let dragging = move || rewind.is_some_and(crate::seekbar::Rewind::dragging);
+    let show = move || idle.active.get() || s.paused.get() || s.menu.get() || dragging();
+    let rewound = move || rewind.is_some_and(crate::seekbar::Rewind::rewound);
     let saved_height = ctx.prefs.with_untracked(|p| p.preferred_quality_height);
     let quality = move || match s.choice.get() {
         Some(name) => json!(name),
@@ -179,7 +188,13 @@ fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: Memo
         .prop("rewind", move || rewind.map_or(serde_json::Value::Null, |r| r.prop()))
         .on_native_event(move |e: &NativeEvent| {
             match &*e.name {
-                "playing" => s.loading.set(!e.data.get("playing").and_then(serde_json::Value::as_bool).unwrap_or(false)),
+                "playing" => {
+                    let playing = e.data.get("playing").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                    s.loading.set(!playing);
+                    if playing && !s.shown_frame.get_untracked() {
+                        s.shown_frame.set(true);
+                    }
+                }
                 "levels" => take_levels(ctx, s, &e.data),
                 _ => {}
             }
@@ -202,10 +217,7 @@ fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: Memo
         .cursor(move || if show() { Cursor::Default } else { Cursor::None })
         .on_mouse_move(move |_: &MouseEvent| idle.mark())
         .on_mouse_leave(move |_: &MouseEvent| idle.reset())
-        .child(match rewind {
-            Some(r) => crate::seekbar::with_rewind(r, view().flex_1().child(player)),
-            None => view().flex_1().child(player),
-        })
+        .child(view().flex_1().child(player))
         // Over the video: a double click toggles fullscreen.
         .child(view().absolute().inset(px(0.0)).on_press(move |e: &PressEvent| {
             if e.clicks == 2
@@ -214,14 +226,17 @@ fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: Memo
                 full.update(|f| *f = !*f);
             }
         }))
+        // Dimmed with its text before the first frame; a stall after it shows
+        // only the spinner, as `VideoPlayer.tsx`.
         .child(dynamic(move || {
-            s.loading.get().then(|| {
-                view()
-                    .absolute()
-                    .inset(px(0.0))
-                    .items_center()
-                    .justify_center()
-                    .bg(ca(0, 0.5))
+            if !s.loading.get() {
+                return None;
+            }
+            let v = view().absolute().inset(px(0.0)).items_center().justify_center();
+            Some(if s.shown_frame.get() {
+                v.pointer_events(PointerEvents::None).child(lucide(Lucide::LoaderCircle, 40.0, TWITCH).animate_spin())
+            } else {
+                v.bg(ca(0, 0.5))
                     .gap(px(12.0))
                     .child(lucide(Lucide::LoaderCircle, 40.0, TWITCH).animate_spin())
                     .child(tl("player.loading", 14.0, WHITE))
@@ -229,31 +244,37 @@ fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: Memo
         }))
         .child(dynamic(move || {
             let n = stream.get()?;
-            show().then(|| {
-                view()
-                    .absolute()
-                    .top(px(16.0))
-                    .left(px(16.0))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(4.0))
-                            .bg(c(LIVE))
-                            .child(view().size(px(8.0)).rounded(px(4.0)).bg(c(WHITE)).animate_pulse())
-                            .child(tl("player.live", 12.0, WHITE).font_weight(FontWeight::BOLD)),
-                    )
-                    .child(view().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(move || viewers(n)).text_size(px(12.0)).text_color(c(WHITE))))
-            })
+            show().then(|| live_badge(n, rewound))
         }))
-        .child(dynamic(move || show().then(|| controls(ctx, s, force, compact, fullscreen))))
+        .child(dynamic(move || show().then(|| controls(ctx, s, force, compact, fullscreen, rewind))))
         .child(dynamic(move || s.menu.get().then(|| quality_menu(ctx, s))))
+}
+
+/// LIVE and the viewer count, top left; grey with a dim dot while rewound.
+fn live_badge(n: u64, rewound: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .absolute()
+        .top(px(16.0))
+        .left(px(16.0))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .bg(move || if rewound() { ca(0, 0.7) } else { c(LIVE) })
+                .child(dynamic(move || {
+                    let dot = view().size(px(8.0)).rounded(px(4.0)).bg(c(WHITE));
+                    if rewound() { dot.opacity(0.5) } else { dot.animate_pulse() }
+                }))
+                .child(tl("player.live", 12.0, WHITE).font_weight(FontWeight::BOLD)),
+        )
+        .child(view().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(move || viewers(n)).text_size(px(12.0)).text_color(c(WHITE))))
 }
 
 /// The list of renditions; the first one also applies the saved height.
@@ -280,7 +301,14 @@ fn take_levels(ctx: Ctx, s: State, data: &serde_json::Value) {
 }
 
 #[allow(clippy::too_many_lines, reason = "one overlay, in the order the Tauri app lays it out")]
-fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: Memo<bool>, fullscreen: impl Fn() -> Option<Signal<bool>> + Copy + 'static) -> View {
+fn controls(
+    ctx: Ctx,
+    s: State,
+    force: Memo<bool>,
+    compact: Memo<bool>,
+    fullscreen: impl Fn() -> Option<Signal<bool>> + Copy + 'static,
+    rewind: Option<crate::seekbar::Rewind>,
+) -> View {
     let set_volume = move |v: f64| {
         // A drag reports every move: only a new step is applied and saved.
         if force.get_untracked() || (s.volume.get_untracked() == v && s.muted.get_untracked() == (v == 0.0)) {
@@ -394,6 +422,7 @@ fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: Memo<bool>, fullscre
         .bg_linear_to_t()
         .gradient_from(ca(0, 0.8))
         .gradient_to(ca(0, 0.0))
+        .child(rewind.map(|rw| dynamic(move || rw.visible().then(|| view().px(px(8.0)).child(crate::seekbar::timeline(rw))))))
         .child(
             view()
                 .flex_row()
@@ -401,6 +430,7 @@ fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: Memo<bool>, fullscre
                 .gap(px(4.0))
                 .child(play)
                 .child(volume)
+                .child(rewind.map(|rw| dynamic(move || rw.visible().then(|| crate::seekbar::buttons(rw)))))
                 .child(view().flex_1())
                 .child(quality)
                 .child(full),

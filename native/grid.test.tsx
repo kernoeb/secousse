@@ -43,4 +43,8 @@ test("a tile keeps its player when another comes or goes", async () => {
   await app.waitUntil(() => !app.shows(`id:video-${a}`), { timeout: 5000 });
   expect(app.nativeProps(`id:video-${b}`)?.props).toMatchObject({ quality: "480p", muted: false });
   expect(app.count("text:Loading stream...")).toBe(0);
+
+  // A stall after the first frame shows only the spinner, not the dim overlay.
+  await app.nativeEvent(`id:video-${b}`, "playing", { playing: false });
+  expect(app.count("text:Loading stream...")).toBe(0);
 }, 60000);
