@@ -116,7 +116,11 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
                     .child(view().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(name.clone()).text_size(px(12.0)).text_color(c(WHITE))))
                     .child(overlay_button(Lucide::ExternalLink, "actions.popout", ca(0, 0.9), {
                         let login = login.clone();
-                        move || crate::popout::open(ctx, &login)
+                        // The window takes the stream: no second copy in the grid.
+                        move || {
+                            crate::popout::open(ctx, &login);
+                            ctx.remove_tile(index.get_untracked());
+                        }
                     }).test_id(&format!("popout-{login}")))
                     .child(overlay_button(Lucide::X, "actions.removeTile", c(LIVE), move || ctx.remove_tile(index.get_untracked())).test_id(&format!("remove-{login}")))
             })

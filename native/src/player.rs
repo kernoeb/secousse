@@ -19,6 +19,7 @@ use nsh_platform_macos::{
         msg_send,
         rc::{Allocated, Retained},
         runtime::{AnyClass, AnyObject},
+        ClassType,
     },
     objc2_app_kit::NSView,
     objc2_foundation::{NSPoint, NSRect, NSSize},
@@ -372,6 +373,24 @@ struct SbufPlayer {
 
 pub const NAME: &str = "secousse.player";
 
+nsh_platform_macos::objc2::define_class!(
+    /// The video's view. It never takes the mouse, so clicks and moves over the
+    /// picture reach NSH's tile: focus, the controls, double click.
+    // SAFETY: NSView may be subclassed; only `hitTest:` is overridden, with
+    // its documented signature.
+    #[unsafe(super(NSView))]
+    #[thread_kind = nsh_platform_macos::objc2::MainThreadOnly]
+    #[name = "SecoussePassThroughView"]
+    struct PassThroughView;
+
+    impl PassThroughView {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut AnyObject {
+            std::ptr::null_mut()
+        }
+    }
+);
+
 unsafe extern "C" {
     static _dispatch_main_q: u8;
     fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: unsafe extern "C" fn(*mut c_void));
@@ -415,7 +434,7 @@ impl SbufPlayer {
             let sync: Retained<AnyObject> = msg_send![class(c"AVSampleBufferRenderSynchronizer"), new];
             let _: () = msg_send![&*sync, addRenderer: &*video];
             let _: () = msg_send![&*sync, addRenderer: &*audio];
-            let view: Allocated<AnyObject> = msg_send![class(c"NSView"), alloc];
+            let view: Allocated<AnyObject> = msg_send![PassThroughView::class(), alloc];
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(16.0, 9.0));
             let view: Retained<AnyObject> = msg_send![view, initWithFrame: frame];
             if let Ok(filter) = std::env::var("SECOUSSE_FILTER") {

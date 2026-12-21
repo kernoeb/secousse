@@ -82,18 +82,19 @@ test("hovering a row shows its card, open and collapsed", async () => {
 test("search opens, Escape and a press outside close it", async () => {
   const app = await start();
   await app.type("id:search", "zerator");
-  await app.waitUntil(() => app.texts().includes("ZeratoR"), { timeout: 15000 });
+  // The panel, not a name: the channel may be live in the sidebar too.
+  await app.waitFor("id:search-results", { timeout: 15000 });
   await app.wait(1500);
   await shot(app, "shots/search.png");
   await app.keyboard.press("escape");
   await app.wait(300);
-  expect(app.texts()).not.toContain("ZeratoR");
+  expect(app.shows("id:search-results")).toBe(false);
   await app.clear("id:search");
   await app.type("id:search", "zerator");
-  await app.waitFor("ZeratoR", { timeout: 15000 });
+  await app.waitFor("id:search-results", { timeout: 15000 });
   await app.press("Browse");
   await app.wait(300);
-  expect(app.texts()).not.toContain("ZeratoR");
+  expect(app.shows("id:search-results")).toBe(false);
   // The X clears the field.
   await app.press("id:search-clear");
   expect(app.value("id:search")).toBe("");

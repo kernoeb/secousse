@@ -53,7 +53,13 @@ pub fn App() -> impl IntoElement {
     let content = move || {
         controls::follow_window_fullscreen(full);
         // Bound in the main window: Escape in a pop-out leaves this fullscreen alone.
-        on_key("escape", move |_: &str| full.set(false));
+        // Bound only while fullscreen: a binding takes the key, and Escape
+        // must otherwise reach overlays such as the search results.
+        effect(move || {
+            if full.get() {
+                on_key("escape", move |_: &str| full.set(false));
+            }
+        });
         // A memo: any other change of the preferences (volume, quality)
         // must not rebuild the players.
         let empty = computed(move || ctx.prefs.with(|p| p.grid_channels.is_empty()));

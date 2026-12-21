@@ -135,6 +135,9 @@ fn row(ctx: Ctx, ch: Channel) -> View {
                             .gap(px(4.0))
                             .ml(px(8.0))
                             .flex_none()
+                            // The row's buttons take its place: the Tauri app
+                            // laid them over it, half hiding the count.
+                            .opacity(move || if hovered.get() { 0.0_f32 } else { 1.0 })
                             .child(live_dot(8.0))
                             .child(text(move || compact(v)).text_size(px(11.0)).text_color(c(MUTED)).font_weight(FontWeight::MEDIUM))
                     }))
