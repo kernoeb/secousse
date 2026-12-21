@@ -38,7 +38,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
-          save-if: ${{ !cancelled() }}
       - uses: native-shell/setup-nsh@v1
         with:
           version: 0.10.1
