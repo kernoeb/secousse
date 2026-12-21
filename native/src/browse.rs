@@ -19,7 +19,7 @@ const THUMB_W: f32 = 440.0;
 pub fn browse(ctx: Ctx) -> Scroll {
     // The width the cards are laid out for: it waits for the end of a
     // sidebar slide, as laying them out 60 times a second made the
-    // thumbnails flicker. Meanwhile the page is clipped or leaves a gap.
+    // thumbnails flicker. Meanwhile the grid is scaled to fit.
     let measured = signal(0.0_f32);
     let width = signal(0.0_f32);
     effect(move || {
@@ -65,7 +65,18 @@ pub fn browse(ctx: Ctx) -> Scroll {
             .child(
                 view()
                     .on_layout(move |b: &Bounds<Points>| measured.set(b.size.width.0))
-                    .child(view().w(move || px(width.get())).child(body)),
+                    // During a slide the laid-out grid is scaled to the page's
+                    // live width: smooth, and no thumbnail is resized.
+                    .child(
+                        view()
+                            .w(move || px(width.get()))
+                            .transform_origin(nsh_core::TransformOrigin { x: px(0.0).into(), y: px(0.0).into(), z: Points(0.0) })
+                            .scale(move || {
+                                let (laid, live) = (width.get(), measured.get());
+                                if ctx.sliding.get() && laid > 0.0 { live / laid } else { 1.0 }
+                            })
+                            .child(body),
+                    ),
             ),
     )
 }
