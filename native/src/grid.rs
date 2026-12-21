@@ -28,6 +28,20 @@ pub fn grid(ctx: Ctx) -> View {
                     view()
                         .flex_row()
                         .items_center()
+                        .gap(px(4.0))
+                        // The closed chat's button lives here with several
+                        // streams, next to fullscreen, off the tiles' icons.
+                        .child(dynamic(move || {
+                            (!ctx.prefs.with(|p| p.chat_open)).then(|| {
+                                bar_button(Lucide::PanelLeft, "chat.open")
+                                    .test_id("grid-chat-open")
+                                    .on_press(move || ctx.prefs.update(|p| p.chat_open = true))
+                            })
+                        }))
+                        .child(
+                    view()
+                        .flex_row()
+                        .items_center()
                         .gap(px(6.0))
                         .px(px(8.0))
                         .py(px(4.0))
@@ -38,6 +52,7 @@ pub fn grid(ctx: Ctx) -> View {
                         .on_press(move || ctx.fullscreen.update(|f| *f = !*f))
                         .child(lucide(if ctx.fullscreen.get() { Lucide::Minimize } else { Lucide::Maximize }, 14.0, FG))
                         .child(label(t(if ctx.fullscreen.get() { "grid.exitFullscreen" } else { "grid.fullscreen" }), 12.0, FG)),
+                        ),
                 )
         })
     });
@@ -139,4 +154,19 @@ fn overlay_button(icon: nsh_icon::Icon, hint: &'static str, hover: AdaptiveColor
         .tooltip(tip_fn(move || t(hint)))
         .on_press(press)
         .child(lucide(icon, 14.0, WHITE))
+}
+
+/// A button of the grid's bar: an icon and its words, as fullscreen's.
+fn bar_button(icon: nsh_icon::Icon, key: &'static str) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(4.0))
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.bg(c(HOVER)))
+        .child(lucide(icon, 14.0, FG))
+        .child(crate::style::tl(key, 12.0, FG))
 }

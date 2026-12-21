@@ -81,7 +81,9 @@ pub fn App() -> impl IntoElement {
             channel: computed(move || ctx.focused()),
             subscriber: chat::MAIN.to_owned(),
             shown: chat::Shown::Saved(ctx),
-            open_button: Some(computed(move || idle.active.get())),
+            // With several streams, the grid's bar has the button instead: here
+            // it would sit on the right tile's own icons.
+            open_button: Some(computed(move || idle.active.get() && ctx.prefs.with(|p| p.grid_channels.len() <= 1))),
         };
         view()
             .flex_1()
