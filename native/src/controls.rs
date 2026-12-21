@@ -185,7 +185,9 @@ fn live_view(
         s.shown_frame.set(false);
     });
     let dragging = move || rewind.is_some_and(crate::seekbar::Rewind::dragging);
-    let show = move || idle.active.get() || s.paused.get() || s.menu.get() || dragging();
+    // A memo: controls rebuilt while they stay shown would drop a drag on the timeline.
+    let shown = computed(move || idle.active.get() || s.paused.get() || s.menu.get() || dragging());
+    let show = move || shown.get();
     let rewound = move || rewind.is_some_and(crate::seekbar::Rewind::rewound);
     let saved_height = ctx.prefs.with_untracked(|p| p.preferred_quality_height);
     let quality = move || match s.choice.get() {
@@ -442,6 +444,8 @@ fn controls(
             .child(dynamic(move || lucide(if f.get() { Lucide::Minimize } else { Lucide::Maximize }, 20.0, WHITE)))
         })
     });
+    // A memo: each info refresh would rebuild the timeline, even under a drag.
+    let seekable = rewind.map(|rw| (rw, computed(move || rw.visible())));
     view()
         .absolute()
         .bottom(px(0.0))
@@ -451,7 +455,7 @@ fn controls(
         .bg_linear_to_t()
         .gradient_from(ca(0, 0.8))
         .gradient_to(ca(0, 0.0))
-        .child(rewind.map(|rw| dynamic(move || rw.visible().then(|| view().px(px(8.0)).child(crate::seekbar::timeline(rw))))))
+        .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| view().px(px(8.0)).child(crate::seekbar::timeline(rw))))))
         .child(
             view()
                 .flex_row()
@@ -459,7 +463,7 @@ fn controls(
                 .gap(px(4.0))
                 .child(play)
                 .child(volume)
-                .child(rewind.map(|rw| dynamic(move || rw.visible().then(|| crate::seekbar::buttons(rw)))))
+                .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| crate::seekbar::buttons(rw)))))
                 .child(view().flex_1())
                 .child(quality)
                 .child(full),

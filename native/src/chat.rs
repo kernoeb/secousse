@@ -172,9 +172,10 @@ fn error_of<T, E: std::fmt::Display>(r: Option<&Result<T, E>>) -> Option<String>
     r.and_then(|r| r.as_ref().err()).map(|e| format!("{e:#}"))
 }
 
-/// A 401 means not logged in, which no retry fixes.
+/// A 401 means not logged in, which no retry fixes. Not any "401": a network
+/// error quotes the URL, and a channel id can hold those digits.
 fn worth_retry(attempt: u32, error: &str) -> bool {
-    attempt < MAX_RETRIES && !error.contains("401")
+    attempt < MAX_RETRIES && !error.contains("API error 401")
 }
 
 /// What one subscriber shows.
@@ -401,6 +402,10 @@ impl Hub {
                 all.remove(channel);
             });
             self.seen.with(|s| s.remove(channel));
+            // Its last connection ended with its last view.
+            self.connected.update(|m| {
+                m.insert(channel.to_owned(), false);
+            });
         }
         self.connect(channel.to_owned());
     }
@@ -466,6 +471,10 @@ impl Hub {
             };
             if let Some(e) = err {
                 log::warn!("chat: cannot join #{ch}: {e}");
+                // `core` dropped the old connection: a message sent now would be lost.
+                self.connected.update(|m| {
+                    m.insert(ch.clone(), false);
+                });
                 set_timeout(RETRY_DELAY, move || self.connect(ch));
             } else {
                 // A view that left while the join ran must not stay subscribed.
@@ -1363,7 +1372,8 @@ mod tests {
         assert!(super::worth_retry(0, "timeout"));
         assert!(super::worth_retry(2, "timeout"));
         assert!(!super::worth_retry(3, "timeout"));
-        assert!(!super::worth_retry(0, "Helix API error 401: Unauthorized"));
+        assert!(!super::worth_retry(0, "Helix API error 401 Unauthorized: {}"));
+        assert!(super::worth_retry(0, "error sending request for url (https://api.twitch.tv/helix/chat/emotes?broadcaster_id=24014)"));
     }
 
     #[test]

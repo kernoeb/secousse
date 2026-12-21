@@ -22,7 +22,8 @@ pub fn dir() -> PathBuf {
 }
 
 pub fn init() {
-    // NSH's runners call the components' entry for every view they make.
+    // `cargo run` only calls the components' entry, and the runners call both
+    // that one, for every view they make, and the module's.
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(init_once);
 }
@@ -35,10 +36,17 @@ fn init_once() {
         builder.parse_filters(&spec);
     }
     builder.target(env_logger::Target::Pipe(Box::new(Tee { file })));
-    // A packaged app's runner may have set its own logger first: keep it.
+    // A runner may have set its own logger first: keep it.
     if builder.try_init().is_err() {
         log::set_max_level(log::LevelFilter::Info);
+        return;
     }
+    // A packaged app's stderr goes nowhere: the file is where a crash can be read.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("{info}");
+        previous(info);
+    }));
 }
 
 /// Each line to stderr and, when it could be opened, to the file.

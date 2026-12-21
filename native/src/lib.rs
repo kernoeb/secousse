@@ -32,6 +32,8 @@ use crate::style::{BASE, FG, c};
 
 #[native_module("secousse-nsh/native")]
 fn ui_set(registry: &mut Registry) {
+    // Here, as a packaged app's runner sets its own logger right after this.
+    logging::init();
     registry.register::<App>();
 }
 

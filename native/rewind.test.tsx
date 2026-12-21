@@ -1,6 +1,7 @@
 // A pop-out has the rewind controls, and its arrows seek its own player
 // only. Run headless with SECOUSSE_DATA_DIR set to a scratch folder (see
-// README.md), on live channels that keep their VODs.
+// README.md), on live channels that keep their VODs. No SECOUSSE_SPAM: the app
+// never settles under it, and the controls hide before the test reaches them.
 import { expect, open, test } from "nsh/test";
 
 const isLogin = (t: string) => /^[A-Za-z0-9_]{3,25}$/.test(t);
@@ -38,4 +39,29 @@ test("rewind in a pop-out", async () => {
 
   await app.press("id:back-to-live");
   await app.waitUntil(() => rewind(other) == null, { timeout: 5000 });
+}, 90000);
+
+// The controls hide 2.5 s after the pointer rests: not under a held thumb.
+test("a held timeline still seeks once released", async () => {
+  const app = await open(".", { width: 1440, height: 900, platform: "macos" });
+  await app.waitUntil(() => app.texts().some((t, i, all) => isLogin(t) && isCount(all[i + 2] ?? "")), { timeout: 20000 });
+  const texts = app.texts();
+  const names = texts.filter((t, i) => isCount(texts[i + 2] ?? "") && isLogin(t)).map((n) => n.toLowerCase());
+  let ch = "";
+  for (const n of names.slice(0, 6)) {
+    await app.press(`id:row-${n}`);
+    await app.waitFor(`id:video-${n}`);
+    await app.nativeEvent(`id:video-${n}`, "playing", { playing: true });
+    await app.hover(`id:player-${n}`);
+    await app.wait(1500);
+    if (app.count("id:timeline") > 0) {
+      ch = n;
+      break;
+    }
+  }
+  if (!ch) throw new Error("no channel with a timeline");
+  await app.hover(`id:player-${ch}`);
+  await app.dragAndHold("id:timeline", { x: -1, y: 0 }, { hold: 4000 });
+  await app.drop();
+  await app.waitUntil(() => app.nativeProps(`id:video-${ch}`)?.props.rewind != null, { timeout: 15000 });
 }, 90000);

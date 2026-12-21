@@ -346,7 +346,12 @@ pub fn timeline(rw: Rewind) -> View {
     });
     // As `SeekBar.tsx`: the track thickens and the thumb shows on hover.
     let active = move || hover.get().is_some() || drag.get().is_some();
+    // Gone mid-drag (the VOD was refused), it never hears the release.
+    cleanup(move || {
+        dragging.try_set(false);
+    });
     view()
+        .test_id("timeline")
         .h(px(16.0))
         .justify_center()
         .cursor(Cursor::Pointer)

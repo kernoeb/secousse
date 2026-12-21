@@ -79,7 +79,9 @@ test("pop-out chat and the chat open button", async () => {
   await app.waitUntil(() => app.count("id:chat-list") === 2, { timeout: 10000 });
   await app.window(`popout-${main}`).pressClose();
   await app.waitUntil(() => !app.windowIds().includes(`popout-${main}`), { timeout: 5000 });
-  const before = app.texts().filter(isTime).length;
-  await app.wait(5000);
-  expect(app.texts().filter(isTime).length).toBeGreaterThan(before > 290 ? 0 : before);
+  // The newest line changes: the row count stops growing once the list is full.
+  const newest = () => app.texts().filter(isTime).at(-1);
+  const before = newest();
+  expect(before).toBeDefined();
+  await app.waitUntil(() => newest() !== before, { timeout: 15000 });
 }, 180000);
