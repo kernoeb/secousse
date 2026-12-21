@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use nsh_core::desktop::{WindowAttributes, WindowLevel};
+use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes, WindowLevel};
 use nsh_core::element::desktop::{WindowRef, current_window, window};
 use nsh_core::prelude::*;
 use nsh_icon_lucide::Lucide;
@@ -13,7 +13,10 @@ use crate::chat::{self, Hub, Shown, Source};
 use crate::i18n::t;
 use crate::state::{Ctx, REFRESH_EVERY};
 use crate::style::{BASE, BORDER, FG, HOVER, LIVE, SURFACE, TWITCH, WHITE, c, label};
-use crate::widgets::{avatar, lucide, tip};
+use crate::widgets::{avatar, lucide, tip_fn};
+
+/// The header's: `py-2` around a 24-point avatar.
+const HEADER_HEIGHT: f32 = 40.0;
 
 thread_local! {
     /// The open pop-outs by channel, to bring one forward instead of opening it twice.
@@ -22,6 +25,10 @@ thread_local! {
 
 /// Opens `login` in its own window, or brings its window forward.
 pub fn open(ctx: Ctx, login: &str) {
+    let login = &login.trim().to_lowercase();
+    if login.is_empty() {
+        return;
+    }
     if ctx.popouts.with_untracked(|p| p.iter().any(|c| c == login)) {
         if let Some(w) = OPEN.with(|o| o.borrow().get(login).cloned()) {
             w.restore();
@@ -54,6 +61,11 @@ fn popout(ctx: Ctx, hub: Hub, login: String) -> nsh_core::element::desktop::Wind
         let mut a = WindowAttributes::default();
         a.min_size = Some(Some(size(px(320.0), px(180.0))));
         a.level = Some(if pinned.get() { WindowLevel::Floating } else { WindowLevel::Normal });
+        // The main window's dark bar: the traffic lights sit in the header.
+        let mut bar = TitleBarOptions::default();
+        bar.style = TitleBarStyle::Hidden;
+        bar.controls_offset = Some(point(Points(18.0), Points((HEADER_HEIGHT - 14.0) / 2.0)));
+        a.title_bar = Some(bar);
         a
     };
     let closing = login.clone();
@@ -85,7 +97,7 @@ fn content(ctx: Ctx, hub: Hub, login: &str, pinned: Signal<bool>) -> View {
     let player = crate::controls::player(
         ctx,
         login,
-        crate::controls::Options { force_muted: Box::new(|| false), compact: false, fullscreen: Some(full), rewind_at: None },
+        crate::controls::Options { force_muted: Box::new(|| false), compact: computed(|| false), fullscreen: Some(full), rewind: Some(crate::seekbar::Slot::Popout) },
     );
     view()
         .flex_1()
@@ -126,11 +138,13 @@ fn header(ctx: Ctx, login: &str, chat_open: Signal<bool>, pinned: Signal<bool>) 
     let fallback = login.to_owned();
     view()
         .flex_none()
+        .h(px(HEADER_HEIGHT))
         .flex_row()
         .items_center()
         .justify_between()
-        .px(px(12.0))
-        .py(px(8.0))
+        .pl(px(if cfg!(target_os = "macos") { crate::navbar::CONTROLS_INSET } else { 12.0 }))
+        .pr(px(12.0))
+        .window_drag(true)
         .bg(c(SURFACE))
         .border_b_1()
         .border_color(c(BORDER))
@@ -170,7 +184,7 @@ fn toggle(on: Signal<bool>, hint: &'static str, icon: fn(bool) -> nsh_icon::Icon
         .rounded(px(4.0))
         .cursor(Cursor::Pointer)
         .hover(|s| s.bg(c(HOVER)))
-        .tooltip(tip(t(hint)))
+        .tooltip(tip_fn(move || t(hint)))
         .on_press(move || on.update(|v| *v = !*v))
         .child(dynamic(move || {
             let v = on.get();

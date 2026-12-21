@@ -18,7 +18,7 @@ use secousse_core::{ChatClear, ChatEvent, ChatMessage, EmoteRange, ReplyParent};
 use crate::i18n::{t, tf};
 use crate::state::Ctx;
 use crate::style::{BASE, BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, ca, tl};
-use crate::widgets::{lucide, tip};
+use crate::widgets::{lucide, tip_fn};
 
 /// As the Tauri app: older lines are dropped.
 const MAX_LINES: usize = 300;
@@ -159,6 +159,22 @@ pub struct ChannelSets {
     twitch: HashMap<String, String>,
     /// `setID/version` to image.
     badges: HashMap<String, String>,
+    /// Badges and Twitch emotes failed and are worth another try.
+    retry_badges: bool,
+    retry_twitch: bool,
+}
+
+/// As the Tauri app's `useEmotes`: a failed source is tried 3 times more, 10 s apart.
+const LOAD_RETRY: Duration = Duration::from_secs(10);
+const MAX_RETRIES: u32 = 3;
+
+fn error_of<T, E: std::fmt::Display>(r: Option<&Result<T, E>>) -> Option<String> {
+    r.and_then(|r| r.as_ref().err()).map(|e| format!("{e:#}"))
+}
+
+/// A 401 means not logged in, which no retry fixes.
+fn worth_retry(attempt: u32, error: &str) -> bool {
+    attempt < MAX_RETRIES && !error.contains("401")
 }
 
 /// What one subscriber shows.
@@ -227,25 +243,53 @@ impl Hub {
                 hub.take(events);
             }
         });
-        spawn(async move {
-            if let Ok(list) = secousse_core::spawn(secousse_core::emotes::fetch_global_emotes()).await {
-                hub.global_third.set(Rc::new(list.into_iter().map(|e| (e.name, e.url)).collect()));
-            }
-        });
-        spawn(async move {
-            if let Ok(Ok(data)) = secousse_core::spawn(async { secousse_core::client().get_global_badges().await }).await {
-                hub.global_badges.set(Rc::new(badge_map(data.get("badges"))));
-            }
-        });
+        hub.load_global_third(0);
+        hub.load_global_badges(0);
         // Twitch's own emotes need a login: read them once there is one.
         let had = stored(false);
         effect(move || {
             let logged_in = ctx.me.with(Option::is_some);
             if logged_in && !had.replace(true) {
-                untracked(|| hub.load_twitch_globals());
+                untracked(|| hub.load_twitch_globals(0));
             }
         });
         hub
+    }
+
+    /// Runs `again` with the next attempt in 10 s, if `error` is worth it.
+    fn retry_later(self, attempt: u32, error: &str, again: impl FnOnce(u32) + 'static) {
+        if worth_retry(attempt, error) {
+            self.owner.run(|| {
+                set_timeout(LOAD_RETRY, move || again(attempt + 1));
+            });
+        }
+    }
+
+    fn load_global_third(self, attempt: u32) {
+        self.spawn(async move {
+            let list = secousse_core::spawn(secousse_core::emotes::fetch_global_emotes()).await.unwrap_or_default();
+            // The fetchers turn a failure into an empty list.
+            if list.is_empty() {
+                log::warn!("global emotes: none returned (attempt {})", attempt + 1);
+                self.retry_later(attempt, "", move |n| self.load_global_third(n));
+                return;
+            }
+            self.global_third.set(Rc::new(list.into_iter().map(|e| (e.name, e.url)).collect()));
+        });
+    }
+
+    fn load_global_badges(self, attempt: u32) {
+        self.spawn(async move {
+            match secousse_core::spawn(async { secousse_core::client().get_global_badges().await }).await {
+                Ok(Ok(data)) => self.global_badges.set(Rc::new(badge_map(data.get("badges")))),
+                Ok(Err(e)) => {
+                    let e = format!("{e:#}");
+                    log::warn!("global badges: {e}");
+                    self.retry_later(attempt, &e, move |n| self.load_global_badges(n));
+                }
+                Err(e) => log::warn!("global badges: {e}"),
+            }
+        });
     }
 
     /// Starts `future` under the app's owner: under the panel's effect, its
@@ -256,12 +300,15 @@ impl Hub {
         });
     }
 
-    fn load_twitch_globals(self) {
-        let globals = self.global_twitch;
+    fn load_twitch_globals(self, attempt: u32) {
         self.spawn(async move {
             match secousse_core::spawn(async { secousse_core::client().get_twitch_global_emotes().await }).await {
-                Ok(Ok(data)) => globals.set(Rc::new(twitch_emote_map(&data))),
-                Ok(Err(e)) => log::warn!("Twitch global emotes: {e:#}"),
+                Ok(Ok(data)) => self.global_twitch.set(Rc::new(twitch_emote_map(&data))),
+                Ok(Err(e)) => {
+                    let e = format!("{e:#}");
+                    log::warn!("Twitch global emotes: {e}");
+                    self.retry_later(attempt, &e, move |n| self.load_twitch_globals(n));
+                }
                 Err(e) => log::warn!("Twitch global emotes: {e}"),
             }
         });
@@ -433,7 +480,8 @@ impl Hub {
         });
     }
 
-    /// Loads a channel's emotes and badges once.
+    /// Loads a channel's emotes and badges once. A source that fails is
+    /// tried again, keeping the ones that loaded.
     pub fn load_channel(self, channel_id: &str, logged_in: bool) {
         if channel_id.is_empty() || self.channels.with_untracked(|c| c.contains_key(channel_id)) {
             return;
@@ -442,31 +490,58 @@ impl Hub {
         self.channels.update(|c| {
             c.insert(id.clone(), Rc::default());
         });
-        let channels = self.channels;
+        self.fetch_channel(id, logged_in, 0, None);
+    }
+
+    fn fetch_channel(self, id: String, logged_in: bool, attempt: u32, previous: Option<Rc<ChannelSets>>) {
+        let (want_badges, want_twitch) = previous.as_ref().map_or((true, logged_in), |p| (p.retry_badges, p.retry_twitch));
+        // 7TV, BTTV and FFZ give an empty list on failure, as in the Tauri app: never retried.
+        let first = previous.is_none();
         self.spawn(async move {
             let i = id.clone();
             let res = secousse_core::spawn(async move {
                 let client = secousse_core::client();
-                let twitch = async {
-                    if logged_in { client.get_twitch_channel_emotes(&i).await.ok() } else { None }
+                let third = async {
+                    if first {
+                        let (a, b, f) = tokio::join!(
+                            secousse_core::emotes::fetch_7tv_emotes(&i),
+                            secousse_core::emotes::fetch_bttv_emotes(&i),
+                            secousse_core::emotes::fetch_ffz_emotes(&i),
+                        );
+                        Some(a.into_iter().chain(b).chain(f).map(|e| (e.name, e.url)).collect::<HashMap<_, _>>())
+                    } else {
+                        None
+                    }
                 };
-                let (a, b, f, badges, twitch) = tokio::join!(
-                    secousse_core::emotes::fetch_7tv_emotes(&i),
-                    secousse_core::emotes::fetch_bttv_emotes(&i),
-                    secousse_core::emotes::fetch_ffz_emotes(&i),
-                    client.get_channel_badges(&i),
-                    twitch,
-                );
-                ChannelSets {
-                    third: a.into_iter().chain(b).chain(f).map(|e| (e.name, e.url)).collect(),
-                    twitch: twitch.map_or_default(|d| twitch_emote_map(&d)),
-                    badges: badges.map_or_default(|d| badge_map(d.pointer("/user/broadcastBadges"))),
-                }
+                let badges = async { if want_badges { Some(client.get_channel_badges(&i).await) } else { None } };
+                let twitch = async { if want_twitch { Some(client.get_twitch_channel_emotes(&i).await) } else { None } };
+                let (third, badges, twitch) = tokio::join!(third, badges, twitch);
+                (third, error_of(badges.as_ref()), error_of(twitch.as_ref()), badges.and_then(Result::ok), twitch.and_then(Result::ok))
             })
             .await;
-            if let Ok(sets) = res {
-                channels.update(|c| {
-                    c.insert(id, Rc::new(sets));
+            let Ok((third, badges_err, twitch_err, badges, twitch)) = res else { return };
+            let previous = previous.unwrap_or_default();
+            for (what, e) in [("badges", &badges_err), ("Twitch emotes", &twitch_err)] {
+                if let Some(e) = e {
+                    log::warn!("channel {what} of {id}: {e}");
+                }
+            }
+            let retry = |e: &Option<String>| e.as_deref().is_some_and(|e| worth_retry(attempt, e));
+            let sets = Rc::new(ChannelSets {
+                third: third.unwrap_or_else(|| previous.third.clone()),
+                twitch: twitch.map_or_else(|| previous.twitch.clone(), |d| twitch_emote_map(&d)),
+                badges: badges.map_or_else(|| previous.badges.clone(), |d| badge_map(d.pointer("/user/broadcastBadges"))),
+                retry_badges: retry(&badges_err),
+                retry_twitch: retry(&twitch_err),
+            });
+            let again = sets.retry_badges || sets.retry_twitch;
+            self.channels.update(|c| {
+                c.insert(id.clone(), sets.clone());
+            });
+            if again {
+                log::info!("partial load of channel {id}, retrying in {} s", LOAD_RETRY.as_secs());
+                self.owner.run(|| {
+                    set_timeout(LOAD_RETRY, move || self.fetch_channel(id, logged_in, attempt + 1, Some(sets)));
                 });
             }
         });
@@ -912,7 +987,7 @@ fn open_button(shown: Shown) -> View {
         .bg(c(TWITCH))
         .hover(|s| s.bg(c(TWITCH_DARK)))
         .cursor(Cursor::Pointer)
-        .tooltip(tip(t("chat.open")))
+        .tooltip(tip_fn(|| t("chat.open")))
         .test_id("chat-open")
         .on_press(move || shown.set(true))
         .child(lucide(Lucide::PanelLeft, 20.0, WHITE))
@@ -935,7 +1010,7 @@ fn header(shown: Shown) -> View {
                 .opacity(0.8)
                 .cursor(Cursor::Pointer)
                 .hover(|s| s.bg(c(HOVER)).opacity(1.0))
-                .tooltip(tip(t("chat.close")))
+                .tooltip(tip_fn(|| t("chat.close")))
                 .test_id("chat-close")
                 .on_press(move || shown.set(false))
                 .child(lucide(Lucide::PanelRight, 16.0, FG)),
@@ -1010,7 +1085,7 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
             .rounded_r(px(2.0));
     }
     if let Some(kind) = l.deleted {
-        v = v.opacity(0.5).tooltip(tip(t(kind.key())));
+        v = v.opacity(0.5).tooltip(tip_fn(move || t(kind.key())));
     }
     if let Some(r) = &l.reply {
         v = v.child(
@@ -1055,7 +1130,13 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
     }
     line = line
         .child(space(4.0))
-        .child(text(format!("{}:", l.name)).font_weight(FontWeight::BOLD).text_color(c(l.color.unwrap_or(NO_COLOR))))
+        .child(
+            text(format!("{}:", l.name))
+                .font_weight(FontWeight::BOLD)
+                .text_color(c(l.color.unwrap_or(NO_COLOR)))
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.bg(c(HOVER))),
+        )
         .child(space(8.0));
     let deleted = l.deleted.is_some();
     let mut body = text("");
@@ -1088,7 +1169,7 @@ fn reply_button(p: Panel, target: Line) -> View {
         .group_hover(|s| s.opacity(1.0))
         .group_named("reply")
         .cursor(Cursor::Pointer)
-        .tooltip(tip(t("chat.reply")))
+        .tooltip(tip_fn(|| t("chat.reply")))
         .test_id("chat-reply")
         .on_press(move || p.start_reply(&target))
         .child(lucide(Lucide::Reply, 14.0, MUTED).group_hover_named("reply", |s| s.text_color(c(WHITE))))
@@ -1222,7 +1303,7 @@ fn reply_bar(p: Panel, r: &ReplyParent) -> View {
                 .group_named("cancel")
                 .hover(|s| s.bg(c(HOVER)))
                 .cursor(Cursor::Pointer)
-                .tooltip(tip(t("chat.cancelReply")))
+                .tooltip(tip_fn(|| t("chat.cancelReply")))
                 .test_id("chat-cancel-reply")
                 .on_press(move || p.reply_to.set(None))
                 .child(lucide(Lucide::X, 14.0, MUTED).group_hover_named("cancel", |s| s.text_color(c(WHITE)))),
@@ -1237,6 +1318,14 @@ mod tests {
     use secousse_core::{ChatClear, EmoteRange, ReplyParent};
 
     use super::{Deletion, Line, Part, Seen, clock, mentions, outgoing_text, parts};
+
+    #[test]
+    fn a_failed_source_is_tried_3_times_more_unless_logged_out() {
+        assert!(super::worth_retry(0, "timeout"));
+        assert!(super::worth_retry(2, "timeout"));
+        assert!(!super::worth_retry(3, "timeout"));
+        assert!(!super::worth_retry(0, "Helix API error 401: Unauthorized"));
+    }
 
     #[test]
     fn splits_twitch_and_named_emotes() {

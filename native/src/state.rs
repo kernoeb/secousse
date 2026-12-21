@@ -1,7 +1,7 @@
 //! What every view reads: the grid, the lists, the login. Each field is a
 //! signal, so `Ctx` is `Copy` and goes by value into closures.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use nsh_core::prelude::*;
@@ -104,6 +104,8 @@ pub struct Ctx {
     pub fullscreen: Signal<bool>,
     /// The channels open in pop-out windows.
     pub popouts: Signal<Vec<String>>,
+    /// Channels whose info failed and is being read again soon.
+    info_retrying: Stored<HashSet<String>>,
     /// The app's: the owner of these signals and of the loads that write them.
     owner: Owner,
 }
@@ -126,6 +128,7 @@ impl Ctx {
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
             popouts: signal(Vec::new()),
+            info_retrying: stored(HashSet::new()),
             owner: Owner::current(),
         }
     }
@@ -242,8 +245,15 @@ impl Ctx {
                     load_collabs(collabs, &list);
                     followed.set(list);
                 }
-                Ok(Err(e)) => log::warn!("followed channels: {e:#}"),
-                Err(e) => log::warn!("followed channels: {e}"),
+                // As `useAuth`: a failed load empties the list.
+                Ok(Err(e)) => {
+                    log::warn!("followed channels: {e:#}");
+                    followed.set(Vec::new());
+                }
+                Err(e) => {
+                    log::warn!("followed channels: {e}");
+                    followed.set(Vec::new());
+                }
             }
             loading.set(false);
         });
@@ -308,25 +318,55 @@ impl Ctx {
         self.followed.set(Vec::new());
     }
 
-    /// Reads one channel's info now, then every minute while it is on screen.
+    /// Reads one channel's info now. The minute tick reads it again while it
+    /// is on screen.
     pub fn load_info(self, login: &str) {
+        self.fetch_info(login.to_owned(), None);
+    }
+
+    /// `failures` counts the failed reads of a retry chain, `None` outside one.
+    /// Until a read succeeds the player cannot tell live from offline, so a
+    /// failure is retried after 2, 4, 8... seconds, up to a minute, as `useUserInfo`.
+    fn fetch_info(self, login: String, failures: Option<u32>) {
         let info = self.info;
-        let login = login.to_owned();
         self.spawn(async move {
             let l = login.clone();
             let res = secousse_core::spawn(async move { secousse_core::client().get_user_info(&l).await }).await;
-            match res {
+            let error = match res {
                 Ok(Ok(data)) => {
-                    if let Some(c) = model::channel(&data["user"]) {
+                    if let Some(c) = data.get("user").and_then(model::channel) {
                         info.update(|m| {
-                            m.insert(login, c);
+                            m.insert(login.clone(), c);
                         });
                     }
+                    None
                 }
-                Ok(Err(e)) => log::warn!("info of {login}: {e:#}"),
-                Err(e) => log::warn!("info of {login}: {e}"),
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(e) => Some(e.to_string()),
+            };
+            let Some(e) = error else {
+                self.info_retrying.with(|r| r.remove(&login));
+                return;
+            };
+            log::warn!("info of {login}: {e}");
+            // A failure outside the chain leaves the retries to it.
+            if failures.is_none() && self.info_retrying.with(|r| r.contains(&login)) {
+                return;
             }
+            if !self.on_screen(&login) {
+                self.info_retrying.with(|r| r.remove(&login));
+                return;
+            }
+            self.info_retrying.with(|r| r.insert(login.clone()));
+            let n = failures.unwrap_or(0);
+            self.owner.run(|| {
+                set_timeout(info_backoff(n), move || self.fetch_info(login, Some(n + 1)));
+            });
         });
+    }
+
+    fn on_screen(self, login: &str) -> bool {
+        self.prefs.with_untracked(|p| p.grid_channels.iter().any(|c| c == login)) || self.popouts.with_untracked(|p| p.iter().any(|c| c == login))
     }
 
     /// Starts the work that runs on its own: the first loads, the refreshes.
@@ -380,6 +420,12 @@ impl Ctx {
             }
         });
     }
+}
+
+/// The wait after `failures` failed reads: 2 s, doubled each time, up to a minute.
+pub fn info_backoff(failures: u32) -> Duration {
+    let secs = 2_u64.saturating_mul(2_u64.saturating_pow(failures));
+    Duration::from_secs(secs).min(REFRESH_EVERY)
 }
 
 /// What the Tauri app's `update_watch_state` carries.
@@ -439,6 +485,13 @@ mod tests {
 
     fn me() -> Me {
         Me { id: "9".to_owned(), ..Default::default() }
+    }
+
+    #[test]
+    fn info_retries_back_off_to_a_minute() {
+        let secs: Vec<u64> = (0..7).map(|n| info_backoff(n).as_secs()).collect();
+        assert_eq!(secs, [2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(info_backoff(200), REFRESH_EVERY);
     }
 
     #[test]

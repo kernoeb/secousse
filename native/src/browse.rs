@@ -108,9 +108,10 @@ fn card(ctx: Ctx, ch: &Channel, card_w: f32) -> View {
                                 .text_size(px(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || c(if hovered.get() { TWITCH } else { FG }))
-                                .truncate(),
+                                .truncate()
+                                .select_text(),
                         )
-                        .child(label(ch.display_name.clone(), 14.0, MUTED).truncate())
+                        .child(label(ch.display_name.clone(), 14.0, MUTED).truncate().select_text())
                         .child(
                             text(move || if game.is_empty() { t("channel.streaming") } else { game.clone() })
                                 .text_size(px(12.0))

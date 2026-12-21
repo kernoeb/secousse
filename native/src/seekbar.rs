@@ -14,8 +14,8 @@ use serde_json::json;
 
 use crate::i18n::{t, tf};
 use crate::state::Ctx;
-use crate::style::{BORDER, ELEVATED, TWITCH, WHITE, c, ca, label};
-use crate::widgets::{lucide, tip};
+use crate::style::{BORDER, ELEVATED, TWITCH, WHITE, c, ca, label, tl};
+use crate::widgets::{lucide, tip_fn};
 
 /// A seek this close to the VOD's end goes back to live.
 const VOD_EDGE_MARGIN: f64 = 15.0;
@@ -58,6 +58,8 @@ pub struct Rewind {
     edge: Signal<f64>,
     /// The VOD plays (its first frames are on screen).
     started: Signal<bool>,
+    /// The timeline's thumb is held: the controls stay while it is.
+    held: Signal<bool>,
     /// The broadcast whose VOD Twitch refused (sub-only, deleted).
     blocked: Signal<Option<String>>,
     now: Signal<f64>,
@@ -67,8 +69,16 @@ pub struct Rewind {
 }
 
 thread_local! {
-    /// The tiles on screen by index: the arrows seek the focused one.
-    static TILES: RefCell<HashMap<usize, Rewind>> = RefCell::new(HashMap::new());
+    /// The grid's tiles by channel: the main window's arrows seek the focused one.
+    static TILES: RefCell<HashMap<String, Rewind>> = RefCell::new(HashMap::new());
+}
+
+/// Where a player with rewind sits. Only grid tiles go in [`TILES`]: a
+/// pop-out's arrows seek its own player, so the two never clash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Grid,
+    Popout,
 }
 
 impl Rewind {
@@ -85,6 +95,7 @@ impl Rewind {
             position: signal(0.0),
             edge: signal(0.0),
             started: signal(false),
+            held: signal(false),
             blocked: signal(None),
             now,
             owner: Owner::current(),
@@ -110,11 +121,15 @@ impl Rewind {
         ((self.now.get() - b.started_ms) / 1000.0).max(0.0)
     }
 
-    fn rewound(self) -> bool {
+    pub fn rewound(self) -> bool {
         self.session.with(Option::is_some)
     }
 
-    fn visible(self) -> bool {
+    pub fn dragging(self) -> bool {
+        self.held.get()
+    }
+
+    pub fn visible(self) -> bool {
         self.rewound() || self.broadcast().is_some_and(|b| b.vod.is_some() && self.blocked.with(|x| x.as_ref() != Some(&b.id)))
     }
 
@@ -238,64 +253,37 @@ fn behind(seconds: f64) -> String {
     format!("-{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
 }
 
-/// The tile's player with its rewind controls over it: the tile mounts this
-/// in place of the bare player. `at` is the tile's index in the grid.
-/// The rewind state of tile `at`. The player's `rewind` prop reads
-/// [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
-pub fn attach(ctx: Ctx, at: usize, channel: &str) -> Rewind {
+/// The rewind state of a player on `channel`. The player's `rewind` prop
+/// reads [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
+pub fn attach(ctx: Ctx, slot: Slot, channel: &str) -> Rewind {
     let rw = Rewind::new(ctx, channel);
-    TILES.with(|t| t.borrow_mut().insert(at, rw));
-    cleanup(move || {
-        TILES.with(|t| {
-            let mut t = t.borrow_mut();
-            if t.get(&at).is_some_and(|x| x.id == rw.id) {
-                t.remove(&at);
+    match slot {
+        Slot::Grid => {
+            let key = channel.to_owned();
+            TILES.with(|t| t.borrow_mut().insert(key.clone(), rw));
+            cleanup(move || {
+                TILES.with(|t| {
+                    let mut t = t.borrow_mut();
+                    if t.get(&key).is_some_and(|x| x.id == rw.id) {
+                        t.remove(&key);
+                    }
+                });
+            });
+            bind_arrows(move || ctx.focused().and_then(|ch| TILES.with(|t| t.borrow().get(&ch).copied())));
+            if ctx.prefs.with_untracked(|p| p.grid_channels.first().is_some_and(|c| c == channel)) {
+                test_seeks(rw);
             }
-        });
-    });
-    bind_arrows(ctx);
-    if at == 0 {
-        test_seeks(rw);
+        }
+        // Bound in the pop-out's window, so its arrows act there only.
+        Slot::Popout => bind_arrows(move || Some(rw)),
     }
     rw
 }
 
-/// The player with the timeline over its bottom edge.
-pub fn with_rewind(rw: Rewind, player: View) -> View {
-    let hovered = signal(false);
-    let dragging = signal(false);
-    let shown = move || hovered.get() || dragging.get() || rw.entering.get();
-    view()
-        .flex_1()
-        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-        .child(player)
-        .child(dynamic(move || {
-            rw.visible().then(|| {
-                view()
-                    .absolute()
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .bottom(px(0.0))
-                    .px(px(12.0))
-                    .pt(px(6.0))
-                    .pb(px(6.0))
-                    .bg(ca(0, 0.6))
-                    .opacity(move || if shown() { 1.0_f32 } else { 0.0 })
-                    .pointer_events(move || if shown() { PointerEvents::Auto } else { PointerEvents::None })
-                    .child(timeline(rw, dragging))
-                    .child(buttons(rw))
-            })
-        }))
-}
-
-/// Every tile binds the arrows and only the newest binding fires, so each
-/// one seeks whichever tile has the focus.
-fn bind_arrows(ctx: Ctx) {
-    let focused_tile = move || {
-        let at = ctx.prefs.with_untracked(|p| p.focused_index);
-        TILES.with(|t| t.borrow().get(&at).copied()).filter(|rw| untracked(|| rw.visible()))
-    };
+/// Binds the arrows in the current window. Every grid tile binds them and
+/// only the newest binding fires, so each one seeks the focused tile.
+fn bind_arrows(target: impl Fn() -> Option<Rewind> + Copy + 'static) {
+    let focused_tile = move || untracked(target).filter(|rw| untracked(|| rw.visible()));
     let options = KeyOptions { repeat: true, ..KeyOptions::default() };
     on_key_with("left", options, move |_: &str| {
         if let Some(rw) = focused_tile() {
@@ -328,9 +316,10 @@ fn test_seeks(rw: Rewind) {
     }
 }
 
-/// The timeline from the stream's start to now. The seek fires on release,
-/// not while dragging.
-fn timeline(rw: Rewind, dragging: Signal<bool>) -> View {
+/// The timeline from the stream's start to now, at the top of the control
+/// bar. The seek fires on release, not while dragging.
+pub fn timeline(rw: Rewind) -> View {
+    let dragging = rw.held;
     let width = signal(0.0_f32);
     let drag = signal(None::<f32>);
     let hover = signal(None::<f32>);
@@ -355,11 +344,12 @@ fn timeline(rw: Rewind, dragging: Signal<bool>) -> View {
                 .child(label(behind(rw.elapsed(&b) * f64::from(1.0 - f)), 12.0, WHITE)),
         )
     });
+    // As `SeekBar.tsx`: the track thickens and the thumb shows on hover.
+    let active = move || hover.get().is_some() || drag.get().is_some();
     view()
         .h(px(16.0))
         .justify_center()
         .cursor(Cursor::Pointer)
-        .tooltip(tip(t("player.timeline")))
         .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
         .on_press_down(move |e: &PressEvent| {
             drag.set(Some(fraction_at(e.position.x.0)));
@@ -386,11 +376,11 @@ fn timeline(rw: Rewind, dragging: Signal<bool>) -> View {
         })
         .child(
             view()
-                .h(px(4.0))
-                .rounded(px(2.0))
+                .h(move || px(if active() { 6.0 } else { 4.0 }))
+                .rounded(px(3.0))
                 .bg(ca(WHITE, 0.3))
                 .pointer_events(PointerEvents::None)
-                .child(view().h(px(4.0)).rounded(px(2.0)).bg(c(TWITCH)).w(move || px(fraction() * width.get()))),
+                .child(view().flex_1().rounded(px(3.0)).bg(c(TWITCH)).w(move || px(fraction() * width.get()))),
         )
         .child(
             view()
@@ -400,39 +390,40 @@ fn timeline(rw: Rewind, dragging: Signal<bool>) -> View {
                 .size(px(12.0))
                 .rounded(px(6.0))
                 .bg(c(WHITE))
+                .opacity(move || if active() { 1.0_f32 } else { 0.0 })
                 .pointer_events(PointerEvents::None),
         )
         .child(tooltip)
 }
 
-fn button(content: View, hint: String, on_press: impl Fn() + 'static) -> View {
+fn button(content: View, hint: impl Fn() -> String + 'static, on_press: impl Fn() + 'static) -> View {
     view()
         .flex_row()
         .items_center()
         .gap(px(2.0))
-        .px(px(6.0))
-        .py(px(4.0))
+        .p(px(8.0))
         .rounded(px(4.0))
         .cursor(Cursor::Pointer)
         .hover(|s| s.bg(ca(WHITE, 0.2)))
-        .tooltip(tip(hint))
+        .tooltip(tip_fn(hint))
         .on_press(on_press)
         .child(content)
 }
 
-fn buttons(rw: Rewind) -> View {
+/// Back 30 and 10 s; while rewound, forward 10 s, how far behind, and live.
+pub fn buttons(rw: Rewind) -> View {
     let back = |seconds: u32| {
         button(
             view().flex_row().items_center().gap(px(2.0)).child(lucide(Lucide::RotateCcw, 16.0, WHITE)).child(label(seconds.to_string(), 12.0, WHITE)),
-            tf("player.rewind", &[("seconds", &seconds.to_string())]),
+            move || tf("player.rewind", &[("seconds", &seconds.to_string())]),
             move || rw.skip(-f64::from(seconds)),
         )
+        .test_id(&format!("rewind-{seconds}"))
     };
     view()
         .flex_row()
         .items_center()
         .gap(px(4.0))
-        .mt(px(2.0))
         .child(back(30))
         .child(back(10))
         .child(dynamic(move || {
@@ -444,20 +435,25 @@ fn buttons(rw: Rewind) -> View {
                     .gap(px(4.0))
                     .child(button(
                         view().flex_row().items_center().gap(px(2.0)).child(label("10", 12.0, WHITE)).child(lucide(Lucide::RotateCw, 16.0, WHITE)),
-                        tf("player.forward", &[("seconds", "10")]),
+                        || tf("player.forward", &[("seconds", "10")]),
                         move || rw.skip(SKIP),
                     ))
                     .child(text(behind_now).text_size(px(12.0)).text_color(c(WHITE)).px(px(4.0)))
-                    .child(button(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(view().size(px(8.0)).rounded(px(4.0)).bg(ca(WHITE, 0.5)))
-                            .child(label(t("player.live"), 12.0, WHITE).font_weight(FontWeight::BOLD)),
-                        t("player.backToLive"),
-                        move || rw.go_live(),
-                    ))
+                    .child(
+                        button(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(view().size(px(8.0)).rounded(px(4.0)).bg(ca(WHITE, 0.5)))
+                                .child(tl("player.live", 12.0, WHITE).font_weight(FontWeight::BOLD)),
+                            || t("player.backToLive"),
+                            move || rw.go_live(),
+                        )
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .test_id("back-to-live"),
+                    )
             })
         }))
 }

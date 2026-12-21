@@ -13,7 +13,7 @@ use crate::style::{BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWI
 use crate::widgets::{Actions, avatar, channel_actions, icon, live_dot, lucide, play_hint, tip_fn};
 
 /// The macOS traffic lights sit in the bar: its content starts after them.
-const CONTROLS_INSET: f32 = 78.0;
+pub const CONTROLS_INSET: f32 = 78.0;
 pub const HEIGHT: f32 = 48.0;
 
 pub fn navbar(ctx: Ctx) -> View {

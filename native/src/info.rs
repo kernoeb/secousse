@@ -41,7 +41,7 @@ pub fn info(ctx: Ctx) -> View {
                 .items_center()
                 .gap(px(8.0))
                 .mt(px(4.0))
-                .child(label(name, 14.0, TWITCH).font_weight(FontWeight::BOLD).cursor(Cursor::Pointer).hover(Styled::underline));
+                .child(label(name, 14.0, TWITCH).font_weight(FontWeight::BOLD).cursor(Cursor::Pointer).hover(Styled::underline).select_text());
             if !guests.is_empty() {
                 line = line.child(text(|| t("collab.with")).text_size(px(14.0)).text_color(c(MUTED)));
                 for g in guests {
@@ -89,7 +89,7 @@ pub fn info(ctx: Ctx) -> View {
                 .items_start()
                 .gap(px(16.0))
                 .child(pic)
-                .child(view().flex_1().min_w(px(0.0)).child(label(title, 18.0, FG).font_weight(FontWeight::BOLD).truncate()).child(line))
+                .child(view().flex_1().min_w(px(0.0)).child(label(title, 18.0, FG).font_weight(FontWeight::BOLD).truncate().select_text()).child(line))
                 .child(right)
         }))
 }
