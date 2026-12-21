@@ -35,7 +35,9 @@ fn ui_set(registry: &mut Registry) {
 }
 
 #[cfg(target_os = "macos")]
+#[native_components(macos)]
 pub fn components(components: &nsh_platform_macos::Components) {
+    logging::init();
     player::register(components);
 }
 

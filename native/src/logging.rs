@@ -22,6 +22,12 @@ pub fn dir() -> PathBuf {
 }
 
 pub fn init() {
+    // NSH's runners call the components' entry for every view they make.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(init_once);
+}
+
+fn init_once() {
     let file = Rotating::open(&dir());
     let mut builder = env_logger::Builder::new();
     builder.filter_level(log::LevelFilter::Info);
@@ -29,7 +35,10 @@ pub fn init() {
         builder.parse_filters(&spec);
     }
     builder.target(env_logger::Target::Pipe(Box::new(Tee { file })));
-    builder.init();
+    // A packaged app's runner may have set its own logger first: keep it.
+    if builder.try_init().is_err() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
 }
 
 /// Each line to stderr and, when it could be opened, to the file.
