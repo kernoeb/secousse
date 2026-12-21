@@ -128,10 +128,11 @@ func renderLogo(_ pixels: Int) -> CGImage {
         data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     context.interpolationQuality = .high
-    // The mark spans x ±390 and y -260…+230 around the centre of the grid.
+    // The mark spans x ±390 around the centre of the grid. The bubble's body
+    // (y -150…+230) is what the eye centres, not the thin tail under it.
     let span: CGFloat = 800
     context.scaleBy(x: CGFloat(pixels) / span, y: CGFloat(pixels) / span)
-    context.translateBy(x: span / 2 - centre, y: span / 2 - centre + 15)
+    context.translateBy(x: span / 2 - centre, y: span / 2 - (centre + 40))
     let mark = markA()
     for p in mark.fill { paint(context, p) }
     // Without a tile, the play mark is a real hole.
