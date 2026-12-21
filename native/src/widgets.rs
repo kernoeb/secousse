@@ -21,7 +21,9 @@ pub fn lucide(i: nsh_icon::Icon, size: f32, color: u32) -> Svg {
 pub fn avatar(url: impl Into<String>, size: f32) -> View {
     let url: String = url.into();
     let v = view().size(px(size)).flex_none().rounded(px(size / 2.0)).overflow_hidden().bg(c(ELEVATED));
-    if url.is_empty() { v } else { v.child(image(url).size(px(size))) }
+    // The picture fills what is inside the border: a fixed size would push it
+    // off centre by the border's width when one is added.
+    if url.is_empty() { v } else { v.child(image(url).w_full().h_full()) }
 }
 
 pub fn live_dot(size: f32) -> View {
