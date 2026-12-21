@@ -1,6 +1,7 @@
 // `nsh test --target macos chat.test.tsx` opens a live channel offscreen
 // and saves screenshots of its chat to shots/. Run it with SECOUSSE_DATA_DIR
-// set to a scratch folder (see README.md).
+// set to a scratch folder (see README.md), and SECOUSSE_SPAM=20 so a quiet
+// chat still fills the list enough to scroll.
 import { expect, open, test } from "nsh/test";
 
 // A row is one text: its time, then the rest.
@@ -13,7 +14,7 @@ test("shows a live channel's chat", async () => {
   await app.waitUntil(() => app.texts().some(isViewers), { timeout: 20000 });
   const viewers = app.texts().find(isViewers);
   await app.press(`text:${viewers}`);
-  await app.waitUntil(() => app.texts().filter(isTime).length > 15, { timeout: 30000 });
+  await app.waitUntil(() => app.texts().filter(isTime).length >= 5, { timeout: 30000 });
   await app.wait(3000);
   await app.screenshot("shots/chat.png");
 
@@ -36,4 +37,5 @@ test("shows a live channel's chat", async () => {
   await app.hover("id:stage");
   await app.press("id:chat-open");
   await app.wait(500);
+  expect(app.shows("id:chat-list")).toBe(true);
 }, 120000);

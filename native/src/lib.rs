@@ -16,6 +16,7 @@ mod player;
 mod popout;
 mod seekbar;
 mod sidebar;
+mod slide;
 mod state;
 mod style;
 mod time;

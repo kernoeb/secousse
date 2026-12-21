@@ -24,7 +24,7 @@ pub fn browse(ctx: Ctx) -> Scroll {
     let width = signal(0.0_f32);
     effect(move || {
         let now = measured.get();
-        if !ctx.sliding.get() && (width.get_untracked() - now).abs() > 0.5 {
+        if !ctx.sidebar.moving.get() && (width.get_untracked() - now).abs() > 0.5 {
             width.set(now);
         }
     });
@@ -73,7 +73,7 @@ pub fn browse(ctx: Ctx) -> Scroll {
                             .transform_origin(nsh_core::TransformOrigin { x: px(0.0).into(), y: px(0.0).into(), z: Points(0.0) })
                             .scale(move || {
                                 let (laid, live) = (width.get(), measured.get());
-                                if ctx.sliding.get() && laid > 0.0 { live / laid } else { 1.0 }
+                                if ctx.sidebar.moving.get() && laid > 0.0 { live / laid } else { 1.0 }
                             })
                             .child(body),
                     ),

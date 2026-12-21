@@ -963,27 +963,48 @@ pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
         let logged_in = p.logged_in();
         untracked(|| hub.load_channel(&id, logged_in));
     });
-    dynamic(move || {
-        if !shown.get() {
-            return match open_button {
-                Some(visible) => closed(shown, visible).into_element(),
-                None => view().into_element(),
-            };
+    // The column slides between its width and 0, as the Tauri chat's
+    // `transition-all duration-300`; its content keeps its width and is
+    // clipped, so it never reflows on the way.
+    let slide = crate::slide::Slide::new(if untracked(|| shown.get()) { WIDTH } else { 0.0 });
+    let was = stored(untracked(|| shown.get()));
+    effect(move || {
+        let open = shown.get();
+        if was.replace(open) != open {
+            untracked(|| slide.to(if open { WIDTH } else { 0.0 }));
         }
-        view()
-            .w(px(WIDTH))
-            .flex_none()
-            .relative()
-            .bg(c(SURFACE))
-            .border_l_1()
-            .border_color(c(BORDER))
-            .child(header(shown))
-            .child(messages(p))
-            .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
-            .child(composer(p))
-            .into_element()
-    })
-    .into_element()
+    });
+    // A memo: the content must not be rebuilt on each frame of a slide.
+    let mounted = computed(move || shown.get() || slide.width.get() > 0.0);
+    view()
+        .flex_row()
+        .flex_none()
+        .child(
+            view()
+                .w(move || px(slide.width.get()))
+                .flex_none()
+                .overflow_hidden()
+                .bg(c(SURFACE))
+                .border_l(move || px(if mounted.get() { 1.0 } else { 0.0 }))
+                .border_color(c(BORDER))
+                .child(dynamic(move || {
+                    mounted.get().then(|| {
+                        view()
+                            .w(px(WIDTH))
+                            .flex_1()
+                            .relative()
+                            .child(header(shown))
+                            .child(messages(p))
+                            .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
+                            .child(composer(p))
+                    })
+                })),
+        )
+        .child(dynamic(move || match open_button {
+            Some(visible) if !shown.get() => Some(closed(shown, visible)),
+            _ => None,
+        }))
+        .into_element()
 }
 
 /// With the chat closed, a button over the video's top right corner. It

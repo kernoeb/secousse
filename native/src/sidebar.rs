@@ -76,7 +76,7 @@ pub fn sidebar(ctx: Ctx) -> View {
         scroll().flex_1().children(list.into_iter().map(move |ch| row(ctx, ch))).into_element()
     });
     view()
-        .w(move || px(ctx.sidebar_w.get()))
+        .w(move || px(ctx.sidebar.width.get()))
         .overflow_hidden()
         .flex_none()
         .bg(c(SURFACE))
