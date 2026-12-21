@@ -341,10 +341,15 @@ fn load_collabs(collabs: Signal<HashMap<String, Vec<model::Guest>>>, list: &[Cha
         return;
     }
     spawn(async move {
+        let asked = ids.clone();
         let res = secousse_core::spawn(async move { secousse_core::client().get_collaborations(ids).await }).await;
         if let Ok(Ok(data)) = res {
             let found = model::collaborations(&data);
-            collabs.update(|m| m.extend(found));
+            // A session that ended is missing from the answer: drop it.
+            collabs.update(|m| {
+                m.retain(|id, _| !asked.contains(id));
+                m.extend(found);
+            });
         }
     });
 }

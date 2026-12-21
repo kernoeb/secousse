@@ -10,7 +10,7 @@ use secousse_core::model::{self, Channel};
 use crate::state::{Ctx, Tab};
 use crate::i18n::{Lang, compact, t, tf};
 use crate::style::{BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, label, tl};
-use crate::widgets::{avatar, live_dot, lucide, tip};
+use crate::widgets::{Actions, avatar, channel_actions, icon, live_dot, lucide, play_hint, tip_fn};
 
 /// The macOS traffic lights sit in the bar: its content starts after them.
 const CONTROLS_INSET: f32 = 78.0;
@@ -48,7 +48,7 @@ fn left(ctx: Ctx) -> View {
                 .justify_center()
                 .cursor(Cursor::Pointer)
                 .hover(|s| s.opacity(0.8))
-                .tooltip(tip(t("nav.home")))
+                .tooltip(tip_fn(|| t("nav.home")))
                 .on_press(move || {
                     ctx.select(None);
                     ctx.set_tab(Tab::Browse);
@@ -61,6 +61,7 @@ fn left(ctx: Ctx) -> View {
 
 fn tab(ctx: Ctx, which: Tab, name: &'static str) -> View {
     let on = move || ctx.prefs.with(|p| p.active_tab == which);
+    let hovered = signal(false);
     view()
         .h_full()
         .px(px(12.0))
@@ -68,6 +69,8 @@ fn tab(ctx: Ctx, which: Tab, name: &'static str) -> View {
         .cursor(Cursor::Pointer)
         .border_b(px(2.0))
         .border_color(move || if on() { c(TWITCH) } else { rgb(0).opacity(0.0).into() })
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .on_press(move || {
             ctx.set_tab(which);
             if which == Tab::Following {
@@ -78,7 +81,7 @@ fn tab(ctx: Ctx, which: Tab, name: &'static str) -> View {
             text(move || t(name))
                 .text_size(px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(move || if on() { c(TWITCH) } else { c(MUTED) }),
+                .text_color(move || c(if on() { TWITCH } else if hovered.get() { FG } else { MUTED })),
         )
 }
 
@@ -86,13 +89,22 @@ fn search(ctx: Ctx) -> View {
     let query = signal(String::new());
     let results = signal(Vec::<Channel>::new());
     let shown = signal(false);
+    let width = signal(0.0_f32);
+    let anchor = element_ref();
     // Each keystroke bumps this: only the newest search may land.
     let asked = signal(0u64);
+    let clear = move || {
+        asked.update(|n| *n += 1);
+        query.set(String::new());
+        results.set(Vec::new());
+        shown.set(false);
+    };
     let run = move |q: String| {
         let n = asked.get_untracked() + 1;
         asked.set(n);
         if q.trim().is_empty() {
             results.set(Vec::new());
+            shown.set(false);
             return;
         }
         set_timeout(Duration::from_millis(300), move || {
@@ -101,113 +113,216 @@ fn search(ctx: Ctx) -> View {
             }
             spawn(async move {
                 let res = secousse_core::spawn(async move { secousse_core::client().search_channels(q.trim()).await }).await;
-                if asked.get_untracked() == n
-                    && let Ok(Ok(data)) = res
-                {
-                    results.set(model::search_results(&data));
-                    shown.set(true);
+                if asked.get_untracked() != n {
+                    return;
                 }
+                let found = match res {
+                    Ok(Ok(data)) => model::search_results(&data),
+                    Ok(Err(e)) => {
+                        log::warn!("search: {e:#}");
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        log::warn!("search: {e}");
+                        Vec::new()
+                    }
+                };
+                shown.set(!found.is_empty());
+                results.set(found);
             });
         });
     };
     let field = input()
+        .test_id("search")
         .flex_1()
         .h(px(30.0))
-        .px(px(12.0))
+        .pl(px(12.0))
+        .pr(px(28.0))
         .text_size(px(14.0))
         .text_color(c(FG))
+        .placeholder_color(rgb(MUTED).opacity(0.5))
         .bg(c(SURFACE))
         .border_1()
         .border_color(c(BORDER))
+        .focus(|s| s.border_color(c(TWITCH)))
         .rounded_l(px(6.0))
+        .auto_correct(false)
+        .auto_capitalize(AutoCapitalize::None)
         .placeholder(move || t("nav.search"))
         .value(move || query.get())
+        .on_focus(move || {
+            if query.with_untracked(|q| !q.is_empty()) {
+                shown.set(true);
+            }
+        })
         .on_change(move |t: &str| {
             query.set(t.to_owned());
             run(t.to_owned());
         });
-    let dropdown = dynamic(move || {
-        (shown.get() && results.with(|r| !r.is_empty())).then(|| {
-            view()
-                .absolute()
-                .top(px(36.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .max_h(px(384.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(c(BORDER))
-                .bg(c(ELEVATED))
-                .child(
-                    scroll().flex_1().children(results.get().into_iter().map(move |r| {
-                        result_row(ctx, r, move || {
-                            shown.set(false);
-                            query.set(String::new());
-                        })
-                    })),
-                )
-        })
-    });
+    let clear_button = clear_button(query, clear);
+    let dropdown = dropdown(ctx, anchor, width, shown, results, clear);
     view()
         .flex_1()
         .max_w(px(448.0))
         .mx(px(16.0))
+        .element_ref(&anchor)
+        .on_layout(move |b: &Bounds<Points>| {
+            if (width.get_untracked() - b.size.width.0).abs() > 0.5 {
+                width.set(b.size.width.0);
+            }
+        })
         .child(
             view()
                 .flex_row()
                 .child(field)
-                .child(
-                    view()
-                        .w(px(34.0))
-                        .h(px(30.0))
-                        .items_center()
-                        .justify_center()
-                        .bg(c(ELEVATED))
-                        .border_1()
-                        .border_color(c(BORDER))
-                        .rounded_r(px(6.0))
-                        .hover(|s| s.bg(c(HOVER)))
-                        .child(lucide(Lucide::Search, 16.0, FG)),
-                ),
+                .child(clear_button)
+                .child(search_button()),
         )
         .child(dropdown)
 }
 
-fn result_row(ctx: Ctx, r: Channel, done: impl Fn() + Copy + 'static) -> View {
+/// The X inside the field while it holds text.
+fn clear_button(query: Signal<String>, clear: impl Fn() + Copy + 'static) -> AnyElement {
+    dynamic(move || {
+        query.with(|q| !q.is_empty()).then(|| {
+            view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .right(px(40.0))
+                .justify_center()
+                .child(
+                    view()
+                        .p(px(4.0))
+                        .rounded(px(4.0))
+                        .cursor(Cursor::Pointer)
+                        .hover(|s| s.bg(c(HOVER)))
+                        .test_id("search-clear")
+                        .on_press(clear)
+                        .child(lucide(Lucide::X, 12.0, MUTED)),
+                )
+        })
+    })
+    .into_element()
+}
+
+/// Searching starts as one types: the button only completes the field's look.
+fn search_button() -> View {
+    view()
+        .w(px(34.0))
+        .h(px(30.0))
+        .items_center()
+        .justify_center()
+        .bg(c(ELEVATED))
+        .border_1()
+        .border_color(c(BORDER))
+        .rounded_r(px(6.0))
+        .hover(|s| s.bg(c(HOVER)))
+        .child(lucide(Lucide::Search, 16.0, FG))
+}
+
+/// The results under the field. A press outside it or Escape closes it.
+fn dropdown(
+    ctx: Ctx,
+    anchor: ElementRef,
+    width: Signal<f32>,
+    shown: Signal<bool>,
+    results: Signal<Vec<Channel>>,
+    clear: impl Fn() + Copy + 'static,
+) -> AnyElement {
+    dynamic(move || {
+        (shown.get() && results.with(|r| !r.is_empty())).then(|| {
+            overlay()
+                .anchor(&anchor)
+                .placement(Placement::Bottom)
+                .align(Align::Start)
+                .offset(px(4.0))
+                .on_press_outside(move |_: &Point<Points>| shown.set(false))
+                .on_cancel(move || shown.set(false))
+                .child(
+                    view()
+                        .w(move || px(width.get()))
+                        .max_h(px(384.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(c(BORDER))
+                        .bg(c(ELEVATED))
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .child(
+                            scroll().flex_shrink(1.0).min_h(px(0.0)).children(
+                                results.with(|list| list.iter().map(|r| result_row(ctx, r, clear)).collect::<Vec<_>>()),
+                            ),
+                        ),
+                )
+        })
+    })
+    .into_element()
+}
+
+/// A search result. Shift+click adds it to the grid and keeps the list
+/// open; a plain click plays it and closes the search, as in the Tauri app.
+fn result_row(ctx: Ctx, r: &Channel, done: impl Fn() + Copy + 'static) -> View {
     let login = r.login.clone();
     let sub = match &r.stream {
-        Some(s) => view()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .child(live_dot(8.0))
-            .child(label(compact(s.viewers), 12.0, MUTED))
-            .child(label(if s.game.is_empty() { t("channel.streaming") } else { s.game.clone() }, 12.0, MUTED).truncate()),
+        Some(s) => {
+            let (viewers, game) = (s.viewers, s.game.clone());
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .flex_none()
+                        .child(live_dot(8.0))
+                        .child(text(move || compact(viewers)).text_size(px(12.0)).text_color(c(MUTED))),
+                )
+                .child(
+                    text(move || if game.is_empty() { t("channel.streaming") } else { game.clone() })
+                        .text_size(px(12.0))
+                        .text_color(c(MUTED))
+                        .truncate(),
+                )
+        }
         None => view().child(tl("channel.offline", 12.0, MUTED)),
     };
-    view()
+    let row = view()
         .flex_row()
         .items_center()
         .gap(px(12.0))
         .p(px(12.0))
+        .pr(px(64.0))
         .cursor(Cursor::Pointer)
         .hover(|s| s.bg(c(HOVER)))
+        .tooltip(tip_fn(move || play_hint(ctx)))
         .on_press(move |e: &PressEvent| {
             if e.modifiers.shift {
                 ctx.add_to_grid(&login);
             } else {
                 ctx.select(Some(&login));
+                done();
             }
-            done();
         })
-        .child(avatar(r.avatar.clone(), 40.0))
+        .child(avatar(r.avatar.clone(), 40.0).bg(c(SURFACE)))
         .child(
             view()
                 .flex_1()
                 .min_w(px(0.0))
                 .child(label(r.display_name.clone(), 14.0, FG).font_weight(FontWeight::SEMIBOLD).truncate())
                 .child(sub),
-        )
+        );
+    view().child(row).child(
+        view()
+            .absolute()
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .right(px(8.0))
+            .justify_center()
+            .child(channel_actions(ctx, r.login.clone(), Actions::Row)),
+    )
 }
 
 fn right(ctx: Ctx) -> View {
@@ -262,7 +377,7 @@ fn language_menu(ctx: Ctx) -> View {
     let open = signal(false);
     let pick = move |lang: Option<Lang>| {
         crate::i18n::set(lang);
-        ctx.prefs.update(|p| p.language = lang.map_or("system", Lang::code).to_owned());
+        ctx.prefs.update(|p| lang.map_or("system", Lang::code).clone_into(&mut p.language));
         open.set(false);
     };
     let item = move |lang: Option<Lang>| {
@@ -284,31 +399,40 @@ fn language_menu(ctx: Ctx) -> View {
             .child(text(name).text_size(px(14.0)).text_color(move || c(if on() { TWITCH } else { FG })))
             .child(dynamic(move || on().then(|| lucide(Lucide::Check, 14.0, TWITCH))))
     };
-    view()
-        .child(
-            view()
-                .p(px(6.0))
-                .rounded(px(6.0))
-                .cursor(Cursor::Pointer)
-                .hover(|s| s.bg(c(HOVER)))
-                .tooltip(tip(t("nav.language")))
-                .on_press(move || open.update(|o| *o = !*o))
-                .child(lucide(Lucide::Languages, 16.0, MUTED)),
-        )
-        .child(dynamic(move || {
+    let anchor = element_ref();
+    let hovered = signal(false);
+    let button = view()
+        .test_id("language")
+        .element_ref(&anchor)
+        .p(px(6.0))
+        .rounded(px(6.0))
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.bg(c(HOVER)))
+        .tooltip(tip_fn(|| t("nav.language")))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .on_press(move || open.update(|o| *o = !*o))
+        .child(icon(Lucide::Languages, 16.0, c(MUTED)).text_color(move || c(if hovered.get() { WHITE } else { MUTED })));
+    view().child(button).child(dynamic(move || {
             open.get().then(|| {
-                view()
-                    .absolute()
-                    .top(px(34.0))
-                    .right(px(0.0))
-                    .min_w(px(180.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(c(BORDER))
-                    .bg(c(ELEVATED))
-                    .child(item(None))
-                    .children(crate::i18n::LANGS.map(|l| item(Some(l))))
+                overlay()
+                    .anchor(&anchor)
+                    .placement(Placement::Bottom)
+                    .align(Align::End)
+                    .offset(px(4.0))
+                    .on_press_outside(move |_: &Point<Points>| open.set(false))
+                    .child(
+                        view()
+                            .min_w(px(180.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(c(BORDER))
+                            .bg(c(ELEVATED))
+                            .shadow_lg()
+                            .child(item(None))
+                            .children(crate::i18n::LANGS.map(|l| item(Some(l)))),
+                    )
             })
         }))
 }

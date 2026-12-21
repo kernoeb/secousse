@@ -1,9 +1,13 @@
-//! Small pieces the views share: icons, avatars, the live dot, tooltips.
+//! Small pieces the views share: icons, avatars, the live dot, tooltips,
+//! the add-to-grid and pop-out buttons.
 
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
+use nsh_icon_lucide::Lucide;
 
-use crate::style::{BORDER, ELEVATED, FG, LIVE, c, label};
+use crate::i18n::t;
+use crate::state::Ctx;
+use crate::style::{BORDER, ELEVATED, FG, HOVER, LIVE, MUTED, SURFACE, TWITCH, WHITE, c, ca};
 
 pub fn icon(src: impl IntoReactive<ImageSrc>, size: f32, color: AdaptiveColor) -> Svg {
     svg(src).size(px(size)).text_color(color)
@@ -26,6 +30,12 @@ pub fn live_dot(size: f32) -> View {
 
 /// A hint shown while the pointer rests on an element.
 pub fn tip(s: impl Into<SharedString>) -> AnyElement {
+    let s: SharedString = s.into();
+    tip_fn(move || s.to_string())
+}
+
+/// A hint whose text follows the language or the app's state.
+pub fn tip_fn(s: impl Fn() -> String + 'static) -> AnyElement {
     view()
         .px(px(8.0))
         .py(px(4.0))
@@ -33,8 +43,85 @@ pub fn tip(s: impl Into<SharedString>) -> AnyElement {
         .border_1()
         .border_color(c(BORDER))
         .bg(c(ELEVATED))
-        .child(label(s, 12.0, FG))
+        .child(text(s).text_size(px(12.0)).text_color(c(FG)))
         .into_element()
+}
+
+/// The hint of a channel that can be clicked: Shift adds it to the grid, or
+/// opens a window once the grid is full.
+pub fn play_hint(ctx: Ctx) -> String {
+    t(if ctx.can_add() { "hint.playOrAdd" } else { "hint.playOrPopout" })
+}
+
+/// A click on a channel: Shift adds it to the grid, else it plays alone.
+pub fn play_or_add(ctx: Ctx, login: &str, e: &PressEvent) {
+    if e.modifiers.shift {
+        ctx.add_to_grid(login);
+    } else {
+        ctx.select(Some(login));
+    }
+}
+
+pub fn in_grid(ctx: Ctx, login: &str) -> bool {
+    ctx.prefs.with(|p| p.grid_channels.iter().any(|c| c == login))
+}
+
+/// Where the channel buttons sit: a list row, or over a card's thumbnail.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Actions {
+    Row,
+    Card,
+}
+
+/// The + (add to grid) and pop-out buttons of a channel
+/// (`ChannelActionButtons`). The + hides once the grid is full or holds
+/// the channel.
+pub fn channel_actions(ctx: Ctx, login: String, kind: Actions) -> View {
+    let add_login = login.clone();
+    let show_add = move || ctx.can_add() && (kind == Actions::Card || !in_grid(ctx, &add_login));
+    let add = {
+        let login = login.clone();
+        dynamic(move || {
+            let login = login.clone();
+            show_add().then(|| {
+                button(kind, true)
+                    .tooltip(tip_fn(|| t("actions.addToGrid")))
+                    .on_press(move || ctx.add_to_grid(&login))
+                    .child(match kind {
+                        Actions::Row => lucide(Lucide::Plus, 14.0, TWITCH),
+                        Actions::Card => lucide(Lucide::Plus, 16.0, WHITE),
+                    })
+            })
+        })
+    };
+    let hovered = signal(false);
+    let pop = button(kind, false)
+        .tooltip(tip_fn(|| t("actions.popout")))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .on_press(move || crate::popout::open(ctx, &login))
+        .child(match kind {
+            Actions::Row => icon(Lucide::ExternalLink, 14.0, c(MUTED))
+                .text_color(move || c(if hovered.get() { WHITE } else { MUTED })),
+            Actions::Card => lucide(Lucide::ExternalLink, 16.0, WHITE),
+        });
+    let wrap = view().flex_row().items_center().gap(px(4.0));
+    let wrap = match kind {
+        Actions::Row => wrap.bg(ca(SURFACE, 0.8)).rounded(px(4.0)),
+        Actions::Card => wrap,
+    };
+    wrap.child(add).child(pop)
+}
+
+fn button(kind: Actions, add: bool) -> View {
+    let b = view().rounded(px(4.0)).cursor(Cursor::Pointer);
+    match kind {
+        Actions::Row => b.p(px(4.0)).hover(|s| s.bg(c(HOVER))),
+        Actions::Card => b
+            .p(px(6.0))
+            .bg(ca(0, 0.8))
+            .hover(move |s| s.bg(if add { c(TWITCH) } else { c(0) })),
+    }
 }
 
 /// The app's logo. The SVG's "S" is a text element, which the SVG renderer

@@ -6,7 +6,7 @@ use secousse_core::model::Channel;
 use crate::state::Ctx;
 use crate::i18n::{t, viewers};
 use crate::style::{BASE, ELEVATED, FG, LIVE, MUTED, SURFACE, SURFACE_ALT, TWITCH, WHITE, c, ca, label, tl};
-use crate::widgets::{avatar, tip};
+use crate::widgets::{Actions, avatar, channel_actions, play_hint, play_or_add, tip_fn};
 
 /// Cards get narrower down to this, then a column goes: 4 columns at the
 /// default window size, as the Tauri app's breakpoints give.
@@ -34,10 +34,10 @@ pub fn browse(ctx: Ctx) -> Scroll {
                 .justify_center()
                 .gap(px(4.0))
                 .child(tl("browse.empty", 14.0, MUTED))
-                .child(tl("browse.retry", 14.0, TWITCH).cursor(Cursor::Pointer).on_press(move || ctx.load_top(false)));
+                .child(retry(ctx));
         }
         let w = card_w();
-        view().flex_row().flex_wrap().gap(px(GAP)).children(list.into_iter().map(move |s| card(ctx, s, w)))
+        view().flex_row().flex_wrap().gap(px(GAP)).children(list.iter().map(move |s| card(ctx, s, w)).collect::<Vec<_>>())
     });
     scroll().flex_1().bg(c(BASE)).child(
         view()
@@ -57,26 +57,17 @@ pub fn browse(ctx: Ctx) -> Scroll {
     )
 }
 
-fn card(ctx: Ctx, ch: Channel, card_w: f32) -> View {
+fn card(ctx: Ctx, ch: &Channel, card_w: f32) -> View {
     let s = ch.stream.clone().unwrap_or_default();
     let login = ch.login.clone();
-    let hint = t(if ctx.can_add() { "hint.playOrAdd" } else { "hint.playOrPopout" });
     let thumb_h = card_w * 9.0 / 16.0;
-    view()
+    let hovered = signal(false);
+    let (viewer_count, game) = (s.viewers, s.game.clone());
+    let button = view()
         .w(px(card_w))
-        .rounded(px(8.0))
-        .overflow_hidden()
-        .bg(c(SURFACE))
-        .hover(|st| st.bg(c(SURFACE_ALT)))
         .cursor(Cursor::Pointer)
-        .tooltip(tip(hint))
-        .on_press(move |e: &PressEvent| {
-            if e.modifiers.shift {
-                ctx.add_to_grid(&login);
-            } else {
-                ctx.select(Some(&login));
-            }
-        })
+        .tooltip(tip_fn(move || play_hint(ctx)))
+        .on_press(move |e: &PressEvent| play_or_add(ctx, &login, e))
         .child(
             view()
                 .w(px(card_w))
@@ -89,9 +80,17 @@ fn card(ctx: Ctx, ch: Channel, card_w: f32) -> View {
                         .left(px(8.0))
                         .bottom(px(8.0))
                         .flex_row()
+                        .items_center()
                         .gap(px(8.0))
                         .child(view().px(px(6.0)).py(px(2.0)).rounded(px(4.0)).bg(c(LIVE)).child(tl("player.live", 12.0, WHITE).font_weight(FontWeight::BOLD)))
-                        .child(view().px(px(6.0)).py(px(2.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(label(viewers(s.viewers), 12.0, WHITE))),
+                        .child(
+                            view()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(ca(0, 0.7))
+                                .child(text(move || viewers(viewer_count)).text_size(px(12.0)).text_color(c(WHITE))),
+                        ),
                 ),
         )
         .child(
@@ -104,9 +103,41 @@ fn card(ctx: Ctx, ch: Channel, card_w: f32) -> View {
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .child(label(s.title.clone(), 14.0, FG).font_weight(FontWeight::SEMIBOLD).truncate())
+                        .child(
+                            text(s.title.clone())
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || c(if hovered.get() { TWITCH } else { FG }))
+                                .truncate(),
+                        )
                         .child(label(ch.display_name.clone(), 14.0, MUTED).truncate())
-                        .child(label(if s.game.is_empty() { t("channel.streaming") } else { s.game.clone() }, 12.0, MUTED).truncate()),
+                        .child(
+                            text(move || if game.is_empty() { t("channel.streaming") } else { game.clone() })
+                                .text_size(px(12.0))
+                                .text_color(c(MUTED))
+                                .truncate(),
+                        ),
                 ),
+        );
+    view()
+        .test_id(&format!("card-{}", ch.login))
+        .w(px(card_w))
+        .rounded(px(8.0))
+        .overflow_hidden()
+        .bg(move || c(if hovered.get() { SURFACE_ALT } else { SURFACE }))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .child(button)
+        .child(
+            view()
+                .absolute()
+                .top(px(8.0))
+                .right(px(8.0))
+                .opacity(move || if hovered.get() { 1.0_f32 } else { 0.0 })
+                .child(channel_actions(ctx, ch.login.clone(), Actions::Card)),
         )
+}
+
+fn retry(ctx: Ctx) -> Text {
+    tl("browse.retry", 14.0, TWITCH).cursor(Cursor::Pointer).hover(Styled::underline).on_press(move || ctx.load_top(false))
 }
