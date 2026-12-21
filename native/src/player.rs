@@ -1256,7 +1256,8 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                     "failed": failed,
                     "needsFlush": needs_flush,
                 });
-                log::info!("stats {stats}");
+                // Several lines a second per stream: at info they would fill the log.
+                log::debug!("stats {stats}");
                 context.emit("stats", stats);
                 if failed {
                     // SAFETY: the renderer's documented API.
