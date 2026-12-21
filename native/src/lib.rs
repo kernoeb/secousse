@@ -104,6 +104,9 @@ pub fn App() -> impl IntoElement {
     attributes.title_bar = Some(bar);
     attributes.min_size = Some(Some(size(px(900.0), px(700.0))));
     let shown = signal(true);
+    // As the Tauri app: closing the last window quits, rather than macOS's
+    // usual app left running with no window.
+    nsh_core::element::desktop::set_quit_mode(nsh_core::desktop::QuitMode::LastWindowClosed);
     nsh_core::element::desktop::on_reopen(move || shown.set(true));
     let main = app_window()
         .id("main")

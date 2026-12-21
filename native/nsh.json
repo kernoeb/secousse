@@ -11,5 +11,8 @@
     "linux": "assets/icon.png",
     "windows": "assets/icon.png"
   },
-  "singleInstance": true
+  "singleInstance": true,
+  "application": {
+    "quitMode": "lastWindowClosed"
+  }
 }
