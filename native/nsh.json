@@ -7,7 +7,7 @@
   "root": "App",
   "appearance": "dark",
   "icon": {
-    "macos": "assets/icon.png",
+    "macos": "assets/icon-macos.png",
     "linux": "assets/icon.png",
     "windows": "assets/icon.png"
   },

@@ -125,8 +125,7 @@ fn button(kind: Actions, add: bool) -> View {
     }
 }
 
-/// The app's logo. The SVG's "S" is a text element, which the SVG renderer
-/// draws without a font, so this is the PNG.
+/// The app's icon, small (`tools/make-icon.swift` draws it).
 pub fn app_icon(size: f32) -> nsh_core::element::Image {
     static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let url = URL.get_or_init(|| {
