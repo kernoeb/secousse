@@ -253,6 +253,9 @@ impl Hub {
                 untracked(|| hub.load_twitch_globals(0));
             }
         });
+        if let Some(rate) = std::env::var("SECOUSSE_SPAM").ok().and_then(|r| r.parse::<u32>().ok()) {
+            spam(ctx, hub, rate);
+        }
         hub
     }
 
@@ -744,6 +747,17 @@ impl Shown {
     }
 }
 
+/// A line compared by identity: lines are never changed in place, a new
+/// `Rc` replaces one, so this is both exact and cheap.
+#[derive(Clone)]
+struct Same(Rc<Line>);
+
+impl PartialEq for Same {
+    fn eq(&self, other: &Same) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// Which chat a panel shows, and as whom.
 #[derive(Clone)]
 pub struct Source {
@@ -1028,8 +1042,11 @@ fn header(shown: Shown) -> View {
 
 fn messages(p: Panel) -> AnyElement {
     list(move || p.rows(), move |at| {
-        view().child(dynamic(move || match p.row(at.index()) {
-            Some(l) => row(p, &l),
+        // Every new message changes the list; a cell is drawn again only when
+        // its own line changes (another line, or a moderator's deletion).
+        let line = computed(move || p.row(at.index()).map(Same));
+        view().child(dynamic(move || match line.get() {
+            Some(Same(l)) => row(p, &l),
             None => view().into_element(),
         }))
     })
@@ -1446,4 +1463,42 @@ mod tests {
         assert_eq!(clock(0, 30, HourCycle::H12), "12:30 AM");
         assert_eq!(clock(12, 0, HourCycle::H11), "00:00 PM");
     }
+}
+
+/// `SECOUSSE_SPAM=<messages a second>`: fake messages into the focused
+/// channel's chat, through the same path as real ones, to stress the view
+/// (the Tauri app's `VITE_AUTOSPAM`).
+fn spam(ctx: Ctx, hub: Hub, rate: u32) {
+    const WORDS: [&str; 12] = ["gg", "lol", "trop bien", "ça", "va", "le", "stream", "incroyable", "wtf", "non", "oui", "mdr"];
+    let sent = stored(0u64);
+    let per_tick = (rate / 10).max(1);
+    set_interval(std::time::Duration::from_millis(100), move || {
+        let Some(channel) = ctx.focused() else { return };
+        let Some(tx) = EVENTS.get() else { return };
+        let emotes: Vec<String> = hub.global_third.with_untracked(|m| m.keys().take(40).cloned().collect());
+        for _ in 0..per_tick {
+            let n = sent.get() + 1;
+            sent.replace(n);
+            #[allow(clippy::cast_possible_truncation, reason = "a small index")]
+            let pick = |salt: u64, len: usize| ((n.wrapping_mul(2_654_435_761).wrapping_add(salt)) % len.max(1) as u64) as usize;
+            let mut words: Vec<String> = (0..1 + pick(1, 12)).map(|i| WORDS.get(pick(i as u64 + 7, WORDS.len())).copied().unwrap_or("gg").to_owned()).collect();
+            for i in 0..pick(3, 4) {
+                if let Some(e) = emotes.get(pick(i as u64 + 11, emotes.len())) {
+                    words.push(e.clone());
+                }
+            }
+            let _ = tx.send(ChatEvent::Message(ChatMessage {
+                id: format!("spam-{n}"),
+                user: format!("Spammer{}", n % 97),
+                login: format!("spammer{}", n % 97),
+                user_id: String::new(),
+                message: words.join(" "),
+                color: None,
+                badges: Vec::new(),
+                emotes: Vec::new(),
+                reply: None,
+                channel: channel.clone(),
+            }));
+        }
+    });
 }
