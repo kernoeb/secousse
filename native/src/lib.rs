@@ -11,6 +11,7 @@ mod navbar;
 #[cfg(target_os = "macos")]
 mod player;
 mod popout;
+mod seekbar;
 mod sidebar;
 mod state;
 mod style;

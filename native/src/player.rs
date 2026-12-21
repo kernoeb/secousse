@@ -29,6 +29,8 @@ use crate::demux::{self, AudioFormat, Frame, VideoFormat};
 use crate::time::now_ms;
 use crate::twitch;
 
+mod vod;
+
 type CFRef = *const c_void;
 
 #[repr(C)]
@@ -291,6 +293,8 @@ struct Av {
     abr_request: std::sync::atomic::AtomicI8,
     /// When the level last changed, Unix ms.
     switched_at: AtomicU64,
+    /// Rewind (VOD) mode: see `vod.rs`.
+    vod: vod::State,
 }
 
 impl Av {
@@ -428,12 +432,14 @@ impl SbufPlayer {
             level: std::sync::atomic::AtomicUsize::new(0),
             abr_request: std::sync::atomic::AtomicI8::new(0),
             switched_at: AtomicU64::new(0),
+            vod: vod::State::default(),
         });
         start_control(av.clone(), context.clone());
         Self { view, av, context, channel: None, quality: None }
     }
 
     fn load(&self) {
+        self.av.vod.leave();
         let Some(channel) = self.channel.clone().filter(|c| !c.is_empty()) else { return };
         let quality = self.quality.clone().or_else(|| std::env::var("SECOUSSE_QUALITY").ok());
         let av = self.av.clone();
@@ -949,6 +955,10 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
                         break;
                     }
                 };
+                // Replaced (a rewind, a channel switch): no frame after the flush.
+                if !current() {
+                    return Ok(());
+                }
                 if ts.is_none() && head.is_empty() && buf[0] == 0x47 && entry.map.is_none() {
                     ts = Some(demux::TsStream::default());
                 }
@@ -1009,9 +1019,17 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
         let mut last_stall_ms = 0.0f64;
         let mut last_probe_ms = 0.0f64;
         let probing = Arc::new(AtomicBool::new(false));
+        let mut vod_tick = vod::Tick::default();
         while av.alive.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(250));
             tick += 1;
+            // Rewound: none of the live-edge work below applies.
+            if av.vod.active() {
+                vod::tick(&av, &context, &mut vod_tick);
+                recent.clear();
+                stalled = false;
+                continue;
+            }
             let (end, started, latency, behind, segment) = {
                 let tl = av.timeline.lock().unwrap_or_else(|e| e.into_inner());
                 let now = av.clock();
@@ -1191,6 +1209,14 @@ impl NativeComponent for SbufPlayer {
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
+        if name == "rewind" {
+            match vod::Request::parse(value) {
+                Some(request) => vod::start(&self.av, &self.context, request),
+                None if self.av.vod.active() => self.load(),
+                None => {}
+            }
+            return;
+        }
         if name == "muted" {
             let on = value.and_then(JsonValue::as_bool).unwrap_or(false);
             // SAFETY: the audio renderer's documented API.

@@ -75,7 +75,7 @@ fn tile(ctx: Ctx, at: usize, channel: String, multi: bool) -> View {
         .flex_1()
         .bg(c(0))
         .on_press_down(move |_: &PressEvent| ctx.focus(at))
-        .child(player);
+        .child(crate::seekbar::with_rewind(ctx, at, &channel, player));
     if multi {
         tile = tile
             .border(px(2.0))

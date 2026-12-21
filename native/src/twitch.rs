@@ -54,6 +54,15 @@ pub fn variants(login: &str) -> Result<Vec<Variant>, Error> {
         .call()?
         .body_mut()
         .read_to_string()?;
+    let out = parse_master(&master);
+    if out.is_empty() {
+        return Err(format!("{login} is offline or has no video variant").into());
+    }
+    Ok(out)
+}
+
+/// The video renditions of a master playlist (live or VOD), in its order.
+pub fn parse_master(master: &str) -> Vec<Variant> {
     let mut out = Vec::new();
     let mut name = None;
     let mut bandwidth = 0u64;
@@ -72,10 +81,7 @@ pub fn variants(login: &str) -> Result<Vec<Variant>, Error> {
             }
         }
     }
-    if out.is_empty() {
-        return Err(format!("{login} is offline or has no video variant").into());
-    }
-    Ok(out)
+    out
 }
 
 fn attr(attrs: &str, key: &str) -> Option<String> {
