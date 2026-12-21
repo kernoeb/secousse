@@ -15,9 +15,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The system's player alone, on many options: minutes, not half an hour.
+  # The system's player alone: minutes, not half an hour. The x64 machine has
+  # a virtual sound card, the other none.
   player:
-    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-11-arm, windows-latest]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     defaults:
       run:
@@ -29,20 +34,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
-      - run: cargo test --lib -- --ignored --nocapture player_options
+      - uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # v1.0.5
+        if: matrix.runner == 'windows-latest'
+      - run: cargo test --lib -- --ignored --nocapture plays_at_the_rate_asked
 
   # The whole app. Slow, so only when the commit asks for it.
   windows:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[app]') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Windows 11, as our users have. The other one is Windows Server,
-          # but x64, as their machines are.
-          - runner: windows-11-arm
-          - runner: windows-latest
-    runs-on: ${{ matrix.runner }}
+    # Windows 11, as our users have.
+    runs-on: windows-11-arm
     timeout-minutes: 60
     defaults:
       run:
@@ -72,29 +72,22 @@ jobs:
       - name: Play lives
         env:
           SECOUSSE_MUTE: 1
+          SECOUSSE_DATA_DIR: ${{ runner.temp }}\secousse
           RUST_LOG: warn,secousse_nsh=debug,secousse_core=info
         run: |
-          # One run per set of the player's options, to compare them.
-          for options in none realtime live; do
-            dir="$(cygpath -u '${{ runner.temp }}')/secousse/$options"
-            mkdir -p shots "$dir"
-            SECOUSSE_WMF=$options SECOUSSE_DATA_DIR="$(cygpath -w "$dir")" nsh test --target windows --headless live.test.tsx || echo "::warning::$options failed"
-            mkdir -p "$dir/shots" && mv shots/*.png "$dir/shots/" || true
-          done
+          mkdir -p shots "$(cygpath -u "$SECOUSSE_DATA_DIR")"
+          nsh test --target windows --headless live.test.tsx
       - name: Player's numbers
         if: ${{ !cancelled() }}
         run: |
-          for options in none realtime live; do
-            echo "=== $options"
-            log="$(cygpath -u '${{ runner.temp }}')/secousse/$options/logs/secousse.log"
-            grep -v 'stats {\|vod {\|Chat\|chat:\|device_id' "$log" | cut -c1-200 | tail -40 || true
-            grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%4==0' || true
-          done
+          log="$(cygpath -u '${{ runner.temp }}')/secousse/logs/secousse.log"
+          grep -v 'stats {\|vod {\|Chat\|chat:\|device_id' "$log" | cut -c1-200 | tail -40 || true
+          grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%4==0' || true
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: shots-${{ matrix.runner }}
+          name: windows-app
           path: |
-            ${{ runner.temp }}/secousse/*/shots
-            ${{ runner.temp }}/secousse/*/logs
+            native/shots
+            ${{ runner.temp }}/secousse/logs
           if-no-files-found: ignore

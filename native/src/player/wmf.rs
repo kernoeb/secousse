@@ -15,6 +15,7 @@ use windows::Media::Core::{
     AudioStreamDescriptor, MediaSource, MediaStreamSample, MediaStreamSource, MediaStreamSourceSampleRequest, MediaStreamSourceSampleRequestDeferral,
     MediaStreamSourceSampleRequestedEventArgs, MediaStreamSourceStartingEventArgs, VideoStreamDescriptor,
 };
+use windows::Media::Devices::{AudioDeviceRole, MediaDevice};
 use windows::Media::MediaProperties::{AudioEncodingProperties, VideoEncodingProperties};
 use windows::Media::Playback::{MediaPlaybackSession, MediaPlayer, MediaPlayerFailedEventArgs};
 use windows::Security::Cryptography::CryptographicBuffer;
@@ -44,15 +45,12 @@ fn span(seconds: f64) -> TimeSpan {
     TimeSpan { Duration: duration }
 }
 
-/// The player's options under test: `live,realtime,buffer=0.1`.
-pub static OPTIONS: Mutex<String> = Mutex::new(String::new());
+/// Faster than we ever ask for: a source plays at 1x only unless it says so.
+const MAX_RATE: f64 = 2.0;
 
-fn option(name: &str) -> bool {
-    lock(&OPTIONS).split(',').any(|o| o == name)
-}
-
-fn value(name: &str) -> Option<f64> {
-    lock(&OPTIONS).split(',').find_map(|o| o.strip_prefix(name)?.strip_prefix('=')?.parse().ok())
+/// Without a sound output the player looks for one for 2 s before it opens.
+fn has_sound() -> bool {
+    MediaDevice::GetDefaultAudioRenderId(AudioDeviceRole::Default).is_ok_and(|id| !id.is_empty())
 }
 
 /// Runs `f` where the last reference to a player may be dropped: anywhere here.
@@ -325,7 +323,7 @@ impl Engine {
         let screen = Arc::new(Screen::new()?);
         let player = MediaPlayer::new()?;
         player.SetAutoPlay(false)?;
-        player.SetRealTimePlayback(option("realtime"))?;
+        player.SetRealTimePlayback(true)?;
         player.SetIsVideoFrameServerEnabled(true)?;
         // Not a media app of its own in the volume panel and for media keys.
         player.CommandManager()?.SetIsEnabled(false)?;
@@ -371,22 +369,20 @@ impl Engine {
         feed.open.store(true, Ordering::SeqCst);
         *lock(&self.screen.opened) = Some(Instant::now());
         let video = VideoStreamDescriptor::Create(&VideoEncodingProperties::CreateH264()?)?;
+        let sound = has_sound();
+        log::info!("opening, sound output: {sound}");
         let source = match lock(&self.formats).1 {
-            Some(Format::Audio { sample_rate, channels }) if !option("no-audio") => {
+            Some(Format::Audio { sample_rate, channels }) if sound => {
                 let audio = AudioEncodingProperties::CreateAacAdts(sample_rate, u32::from(channels), 160_000)?;
                 MediaStreamSource::CreateFromDescriptors(&video, &AudioStreamDescriptor::Create(&audio)?)?
             }
             _ => MediaStreamSource::CreateFromDescriptor(&video)?,
         };
-        source.SetIsLive(option("live"))?;
+        source.SetIsLive(true)?;
         source.SetCanSeek(false)?;
         // We buffer ourselves: the player starts on what it is given.
-        if !option("default-buffer") {
-            source.SetBufferTime(span(value("buffer").unwrap_or(0.0)))?;
-        }
-        if let Some(max) = value("max") {
-            source.SetMaxSupportedPlaybackRate(&PropertyValue::CreateDouble(max)?.cast::<IReference<f64>>()?)?;
-        }
+        source.SetBufferTime(span(0.0))?;
+        source.SetMaxSupportedPlaybackRate(&PropertyValue::CreateDouble(MAX_RATE)?.cast::<IReference<f64>>()?)?;
         source.Starting(&TypedEventHandler::<MediaStreamSource, MediaStreamSourceStartingEventArgs>::new(|_, e| {
             e.ok()?.Request()?.SetActualStartPosition(span(0.0))
         }))?;

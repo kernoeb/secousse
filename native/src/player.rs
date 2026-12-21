@@ -1065,13 +1065,14 @@ mod tests {
         assert_eq!(e[2].pdt.map(|p| p - e[1].pdt.unwrap()), Some(2000.0));
     }
 
-    /// Times the Windows player alone on a live's segments, one set of options
-    /// after the other: `cargo test --lib -- --ignored --nocapture player_options`.
+    /// The Windows player alone on a live's segments: how long it takes to
+    /// open, and whether it plays at the rate asked for.
+    /// `cargo test --lib -- --ignored --nocapture plays_at_the_rate_asked`.
     #[cfg(windows)]
     #[test]
     #[ignore = "plays a live"]
     #[allow(clippy::print_stdout, reason = "its results")]
-    fn player_options() {
+    fn plays_at_the_rate_asked() {
         use super::{demux, get, out, parse_playlist};
         use std::time::{Duration, Instant};
 
@@ -1089,27 +1090,9 @@ mod tests {
         };
         let (large, small) = (load(1080).unwrap(), load(360).unwrap());
 
-        // Seconds given at once, options.
-        let cases = [
-            (1.0, ""),
-            (2.0, ""),
-            (4.0, ""),
-            (8.0, ""),
-            (4.0, "small"),
-            (4.0, "no-audio"),
-            (4.0, "no-audio,small"),
-            (4.0, "default-buffer"),
-            (4.0, "buffer=0.1"),
-            (4.0, "max=2"),
-            (4.0, "max=2,realtime"),
-            (4.0, "max=2,live"),
-            (4.0, "max=2,realtime,live"),
-            (1.0, "max=2,realtime,live,no-audio"),
-        ];
-        for (given, options) in cases {
-            options.clone_into(&mut out::OPTIONS.lock().unwrap());
-            println!("=== {given} s given, {options}");
-            let segments = if options.contains("small") { &small } else { &large };
+        // The first one also loads the system's media components.
+        for (segments, given) in [(&small, 2.0), (&small, 1.0), (&large, 1.0)] {
+            println!("=== {given} s given");
             let video = segments.iter().find_map(|s| s.video.as_ref()).and_then(out::Format::video).unwrap();
             let audio = segments.iter().find_map(|s| s.audio.as_ref()).and_then(out::Format::audio).unwrap();
             let mut frames: Vec<_> = segments.iter().flat_map(|s| &s.frames).collect();
@@ -1142,9 +1125,10 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 let real = (player.clock() - from) / at.elapsed().as_secs_f64();
+                assert!((real - f64::from(rate)).abs() < 0.02, "asked {rate}, runs at {real}");
                 println!("asked {rate}: runs at {real:.3}, {} pictures", player.shown().unwrap_or(0) - pictures);
             }
-            println!("error {:?}", player.failed().then(|| player.error()));
+            assert!(!player.failed(), "{:?}", player.error());
         }
     }
 }
