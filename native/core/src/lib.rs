@@ -49,9 +49,22 @@ where
     runtime().spawn(future)
 }
 
-/// `~/Library/Application Support/<APP_ID>` on macOS, the platform's data
-/// folder elsewhere.
+/// Points the app at another data folder, for tests and trial runs. It also
+/// keeps the login out of the keychain: see [`scratch_profile`].
+pub const DATA_DIR_VAR: &str = "SECOUSSE_DATA_DIR";
+
+/// The app runs on a folder of its own, not the user's profile.
+#[must_use]
+pub fn scratch_profile() -> bool {
+    std::env::var_os(DATA_DIR_VAR).is_some_and(|d| !d.is_empty())
+}
+
+/// [`DATA_DIR_VAR`] when set, else `~/Library/Application Support/<APP_ID>`
+/// on macOS and the platform's data folder elsewhere.
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os(DATA_DIR_VAR).filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let base = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")

@@ -1,5 +1,6 @@
 // `nsh test --target macos` runs this offscreen and saves screenshots to
-// $SECOUSSE_SHOTS (default: shots/). Headless runs only check the texts.
+// $SECOUSSE_SHOTS (default: shots/). Headless runs only check the texts. Run
+// it with SECOUSSE_DATA_DIR set to a scratch folder (see README.md).
 import { expect, open, test } from "nsh/test";
 
 test("opens on the top streams", async () => {

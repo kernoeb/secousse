@@ -1,7 +1,6 @@
 // The player's controls, the grid and a pop-out, on 2 live channels. Run with
-// HOME pointing at a scratch folder whose prefs.json lists them in
-// gridChannels (Library/Application Support/<app id>/prefs.json), so the
-// user's own preferences stay as they are.
+// SECOUSSE_DATA_DIR set to a scratch folder whose prefs.json lists them in
+// gridChannels (see README.md).
 //
 // The test hosts have no AVFoundation player. Headless, its events are played
 // here and the texts checked; with `--target macos`, only screenshots.

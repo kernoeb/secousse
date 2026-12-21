@@ -1,5 +1,6 @@
 // The top bar, the sidebar and the browse page, logged out. With
 // `--target macos` it saves screenshots to shots/; headless it checks texts.
+// Run it with SECOUSSE_DATA_DIR set to a scratch folder (see README.md).
 import { expect, open, test } from "nsh/test";
 
 const viewers = (app: { texts(): string[] }) => app.texts().some((t) => t.endsWith(" viewers"));

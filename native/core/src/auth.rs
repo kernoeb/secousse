@@ -18,7 +18,11 @@ const SCOPES: &[&str] = &[
     "user:read:chat", "user:read:email", "user:read:emotes", "user:read:follows", "user:write:chat",
 ];
 
+/// None on a scratch profile: a test must never act as the user.
 pub fn stored_token() -> Option<String> {
+    if crate::scratch_profile() {
+        return None;
+    }
     let entry = keyring::Entry::new(APP_ID, ACCOUNT).ok()?;
     match entry.get_password() {
         Ok(t) if !t.is_empty() => Some(t),
@@ -32,6 +36,9 @@ pub fn stored_token() -> Option<String> {
 }
 
 pub fn store_token(token: Option<&str>) {
+    if crate::scratch_profile() {
+        return;
+    }
     let Ok(entry) = keyring::Entry::new(APP_ID, ACCOUNT) else { return };
     let done = match token {
         Some(t) => entry.set_password(t),

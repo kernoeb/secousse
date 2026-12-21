@@ -15,3 +15,11 @@ SECOUSSE_CHANNEL=<login> cargo run --release
 ```sh
 cargo test --release --lib
 ```
+
+The UI tests (`*.test.tsx`) open the real app, which reads and saves its preferences. Point it at a scratch folder so your own stay as they are:
+
+```sh
+SECOUSSE_DATA_DIR=/tmp/secousse-test nsh test --target macos --release chat.test.tsx
+```
+
+`SECOUSSE_DATA_DIR` replaces the data folder (`prefs.json`, `device_id`) and also keeps the app away from the keychain: it starts logged out and a login is not saved. `nsh test` passes the variable on to the app, headless or with `--target`.
