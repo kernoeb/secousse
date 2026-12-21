@@ -10,7 +10,7 @@ cargo run --release
 
 ## Logs
 
-The app logs at info level (`RUST_LOG` overrides it) to stderr and to `~/Library/Logs/com.kernoeb.secousse.nsh/secousse.log`. At 5 MB the file becomes `secousse.old.log` and a new one starts. With `SECOUSSE_DATA_DIR`, the log goes to its `logs` folder.
+The app logs at info level (`RUST_LOG` overrides it) to stderr and to `~/Library/Logs/com.kernoeb.secousse/secousse.log`. At 5 MB the file becomes `secousse.old.log` and a new one starts. With `SECOUSSE_DATA_DIR`, the log goes to its `logs` folder.
 
 ## Tests
 
