@@ -350,13 +350,16 @@ impl Av {
     }
 
     fn flush(&self) {
+        // Held throughout: `Placer::place` enqueues under this lock, so a
+        // replaced feed cannot slip a frame in after the flush.
+        let mut tl = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: renderers' documented API.
         unsafe {
             let _: () = msg_send![&*self.video, flush];
             let _: () = msg_send![&*self.audio, flush];
         }
         self.set_rate(0.0, Some(0.0));
-        *self.timeline.lock().unwrap_or_else(|e| e.into_inner()) = Timeline::default();
+        *tl = Timeline::default();
     }
 }
 
@@ -448,7 +451,8 @@ impl SbufPlayer {
     }
 
     /// Pausing stops the feed and keeps the last frame. Playing again starts
-    /// at the live edge, as the Tauri app's `startLoad(-1)` does.
+    /// at the live edge, as the Tauri app's `startLoad(-1)` does; a rewind
+    /// goes on from the paused frame.
     fn set_paused(&self, on: bool) {
         if self.av.paused.swap(on, Ordering::SeqCst) == on {
             return;
@@ -456,8 +460,12 @@ impl SbufPlayer {
         if on {
             self.av.generation.fetch_add(1, Ordering::SeqCst);
             self.av.set_rate(0.0, None);
-        } else {
-            self.load();
+            return;
+        }
+        let started = self.av.timeline.lock().unwrap_or_else(|e| e.into_inner()).started;
+        match self.av.vod.resume(self.av.clock(), started) {
+            Some(request) => vod::start(&self.av, &self.context, request),
+            None => self.load(),
         }
     }
 
@@ -664,7 +672,7 @@ fn get_once(url: &str) -> Result<(Vec<u8>, f64), twitch::Error> {
     if let Some(t) = t {
         std::thread::sleep(Duration::from_millis(t.delay_ms));
     }
-    let res = ureq::get(url).header("User-Agent", twitch::CHROME_UA).call()?;
+    let res = twitch::bounded(ureq::get(url)).header("User-Agent", twitch::CHROME_UA).call()?;
     // Headers in: for a segment still being encoded, about when its first byte left Twitch.
     let first_byte = now_ms();
     let mut body = Vec::new();
@@ -737,7 +745,13 @@ impl Placer {
     }
 
     /// Frames of the current segment, in decode order, as they come.
-    fn place(&mut self, av: &Av, entry: &Entry, first_byte: f64, frames: Vec<Frame>) {
+    fn place(&mut self, av: &Av, current: &dyn Fn() -> bool, entry: &Entry, first_byte: f64, frames: Vec<Frame>) {
+        // Checked under the lock `flush` holds: a load or a seek that bumped
+        // the generation has flushed, or will flush after these frames.
+        let mut tl = av.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        if !current() {
+            return;
+        }
         let (video, audio): (Vec<Frame>, Vec<Frame>) = frames.into_iter().partition(|f| f.video);
         if self.shift.is_none() {
             let Some(first) = video.iter().map(|f| f.dts).reduce(f64::min) else {
@@ -756,7 +770,6 @@ impl Placer {
             self.offset = Some(shift);
             self.shift = Some(shift);
             self.segment_first = first;
-            let mut tl = av.timeline.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pdt) = entry.pdt {
                 tl.edge_gaps.push_back((first_byte - pdt) / 1000.0);
                 if tl.edge_gaps.len() > 15 {
@@ -788,7 +801,6 @@ impl Placer {
         }
         if let Some(end) = video.iter().map(|f| f.dts + f.duration).reduce(f64::max) {
             self.ours = self.ours.max(end + shift);
-            let mut tl = av.timeline.lock().unwrap_or_else(|e| e.into_inner());
             tl.end = self.ours;
             tl.segment = self.last_segment;
             // Start once a cushion is buffered: frames now arrive as they are
@@ -827,7 +839,7 @@ fn open(url: &str) -> Result<(Box<dyn std::io::Read + Send>, f64), twitch::Error
         if let Some(t) = t {
             std::thread::sleep(Duration::from_millis(t.delay_ms));
         }
-        match ureq::get(url).header("User-Agent", twitch::CHROME_UA).call() {
+        match twitch::bounded(ureq::get(url)).header("User-Agent", twitch::CHROME_UA).call() {
             Ok(res) => {
                 let first_byte = now_ms();
                 let reader = res.into_body().into_reader();
@@ -859,7 +871,7 @@ fn probe(url: &str) -> Option<f64> {
         std::thread::sleep(Duration::from_millis(t.delay_ms));
     }
     let started = std::time::Instant::now();
-    let res = ureq::get(&complete)
+    let res = twitch::bounded(ureq::get(&complete))
         .header("User-Agent", twitch::CHROME_UA)
         .header("Range", "bytes=0-786431")
         .call()
@@ -1017,14 +1029,14 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
                     let frames = stream.take();
                     placer.update_formats(stream.seg.video.as_ref(), stream.seg.audio.as_ref());
                     if !frames.is_empty() {
-                        placer.place(av, entry, first_byte, frames);
+                        placer.place(av, &current, entry, first_byte, frames);
                     }
                 } else if let Some(stream) = fmp4.as_mut() {
                     stream.push(&buf[..n]);
                     let frames = stream.take();
                     placer.update_formats(stream.seg.video.as_ref(), stream.seg.audio.as_ref());
                     if !frames.is_empty() {
-                        placer.place(av, entry, first_byte, frames);
+                        placer.place(av, &current, entry, first_byte, frames);
                     }
                 } else {
                     head.extend_from_slice(&buf[..n]);
@@ -1035,13 +1047,13 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
                     stream.finish();
                     let frames = stream.take();
                     placer.update_formats(stream.seg.video.as_ref(), stream.seg.audio.as_ref());
-                    placer.place(av, entry, first_byte, frames);
+                    placer.place(av, &current, entry, first_byte, frames);
                 }
                 None if fmp4.is_some() => {}
                 None => {
                     let seg = demux::demux(&head, init.as_ref().map(|(_, b)| b.as_slice()));
                     placer.update_formats(seg.video.as_ref(), seg.audio.as_ref());
-                    placer.place(av, entry, first_byte, seg.frames);
+                    placer.place(av, &current, entry, first_byte, seg.frames);
                 }
             }
             placer.end_segment();

@@ -180,7 +180,13 @@ pub async fn join_chat(channel: &str, subscriber: &str, events: mpsc::UnboundedS
     }).unwrap_or_default();
     subscribers.insert(subscriber.to_owned());
     let connect = async {
-        let name = if authenticated { login_name().await } else { None };
+        // Without the name the socket would be anonymous yet kept as logged in,
+        // and Twitch drops its messages with no notice: fail, so the UI retries.
+        let name = if authenticated {
+            Some(login_name().await.ok_or_else(|| anyhow::anyhow!("cannot read the login name"))?)
+        } else {
+            None
+        };
         chat::connect_chat(channel.clone(), events, client.access_token.clone(), name).await
     };
     // Bounded: the lock is held, and a hung handshake would freeze every chat.

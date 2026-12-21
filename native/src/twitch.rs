@@ -1,13 +1,24 @@
 //! The anonymous playback token and the media playlist of one variant,
 //! as Secousse's `twitch.rs` gets them.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const GQL_URL: &str = "https://gql.twitch.tv/gql";
 const GQL_CLIENT_ID: &str = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp";
 pub const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
+
+/// ureq waits forever by default: a socket that hangs without closing would
+/// freeze the feed for good. The body budget covers a 10 s VOD segment.
+pub fn bounded<B>(request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+    request
+        .config()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(10)))
+        .timeout_recv_body(Some(Duration::from_secs(60)))
+        .build()
+}
 
 /// One rendition of the master playlist.
 #[derive(Clone, Debug)]
@@ -33,7 +44,7 @@ pub fn variants(login: &str) -> Result<Vec<Variant>, Error> {
             "sha256Hash": "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9"
         }}
     });
-    let res: serde_json::Value = ureq::post(GQL_URL)
+    let res: serde_json::Value = bounded(ureq::post(GQL_URL))
         .header("Client-Id", GQL_CLIENT_ID)
         // Without one, every load counts as a new viewer and gets a pre-roll ad.
         .header("X-Device-Id", secousse_core::device_id())
@@ -51,7 +62,7 @@ pub fn variants(login: &str) -> Result<Vec<Variant>, Error> {
         "https://usher.ttvnw.net/api/v2/channel/hls/{login}.m3u8?allow_source=true&fast_bread=true&p={p}&sig={sig}&token={}",
         urlencoding::encode(value)
     );
-    let master = ureq::get(&usher)
+    let master = bounded(ureq::get(&usher))
         .header("User-Agent", CHROME_UA)
         .call()?
         .body_mut()

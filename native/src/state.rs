@@ -104,6 +104,8 @@ pub struct Ctx {
     pub fullscreen: Signal<bool>,
     /// The channels open in pop-out windows.
     pub popouts: Signal<Vec<String>>,
+    /// The app's: the owner of these signals and of the loads that write them.
+    owner: Owner,
 }
 
 impl Ctx {
@@ -124,7 +126,17 @@ impl Ctx {
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
             popouts: signal(Vec::new()),
+            owner: Owner::current(),
         }
+    }
+
+    /// Starts `future` under the app's owner. Under a view's, a rebuild of
+    /// that view (a dynamic, an effect) would cancel it and leave its loading
+    /// flag set.
+    pub fn spawn(self, future: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| {
+            spawn(future);
+        });
     }
 
     pub fn channels(self) -> Vec<String> {
@@ -198,7 +210,7 @@ impl Ctx {
             self.top_loading.set(true);
         }
         let (top, loading, collabs) = (self.top, self.top_loading, self.collabs);
-        spawn(async move {
+        self.spawn(async move {
             let res = secousse_core::spawn(async { secousse_core::client().get_top_streams(30).await }).await;
             match res {
                 Ok(Ok(data)) => {
@@ -222,7 +234,7 @@ impl Ctx {
             self.followed_loading.set(true);
         }
         let (followed, loading, collabs) = (self.followed, self.followed_loading, self.collabs);
-        spawn(async move {
+        self.spawn(async move {
             let res = secousse_core::spawn(async move { secousse_core::client().get_followed_channels(&me.id).await }).await;
             match res {
                 Ok(Ok(data)) => {
@@ -240,14 +252,19 @@ impl Ctx {
     /// Reads who the stored login belongs to, then their followed channels.
     pub fn resolve_login(self) {
         let (me, resolved) = (self.me, self.auth_resolved);
-        spawn(async move {
+        self.spawn(async move {
             let found = if secousse_core::is_logged_in() {
                 match secousse_core::spawn(async { secousse_core::client().get_self_info().await }).await {
                     Ok(Ok(data)) => model::me(&data),
                     Ok(Err(e)) => {
-                        // A refused token: forget it, as the Tauri app does.
-                        log::info!("stored login is invalid, clearing it: {e:#}");
-                        secousse_core::set_token(None);
+                        // Only a refused token is forgotten: a network error at
+                        // launch must not log the user out for good.
+                        if format!("{e:#}").starts_with("Helix API error 401") {
+                            log::info!("stored login is invalid, clearing it: {e:#}");
+                            secousse_core::set_token(None);
+                        } else {
+                            log::warn!("cannot check the stored login: {e:#}");
+                        }
                         None
                     }
                     Err(_) => None,
@@ -262,12 +279,14 @@ impl Ctx {
     }
 
     pub fn login(self) {
+        // The server still waits: a closed tab must not leave the button dead.
         if self.logging_in.get_untracked() {
+            drop(open_url(secousse_core::auth::authorize_url()));
             return;
         }
         self.logging_in.set(true);
         let logging_in = self.logging_in;
-        spawn(async move {
+        self.spawn(async move {
             let waiting = secousse_core::spawn(secousse_core::auth::catch_token());
             // The server listens before the browser comes back to it.
             open_url(secousse_core::auth::authorize_url());
@@ -293,7 +312,7 @@ impl Ctx {
     pub fn load_info(self, login: &str) {
         let info = self.info;
         let login = login.to_owned();
-        spawn(async move {
+        self.spawn(async move {
             let l = login.clone();
             let res = secousse_core::spawn(async move { secousse_core::client().get_user_info(&l).await }).await;
             match res {

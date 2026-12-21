@@ -52,6 +52,16 @@ impl State {
     pub(super) fn leave(&self) {
         self.lock().active = false;
     }
+    /// Where a paused rewind plays again: the frame on screen, or the
+    /// target if it had not started. None when live.
+    pub(super) fn resume(&self, clock: f64, started: bool) -> Option<Request> {
+        let s = self.lock();
+        let at = match s.base {
+            Some(b) if started => b + clock,
+            _ => s.target,
+        };
+        s.active.then(|| Request { url: s.url.clone(), at })
+    }
 }
 
 /// The `rewind` prop: `{ "url": master playlist, "at": seconds since the
@@ -307,14 +317,14 @@ fn play(av: &Av, placer: &mut Placer, entry: &Entry, init: Option<&[u8]>, curren
             let frames = stream.take();
             placer.update_formats(stream.seg.video.as_ref(), stream.seg.audio.as_ref());
             if !frames.is_empty() {
-                placer.place(av, entry, first_byte, frames);
+                placer.place(av, current, entry, first_byte, frames);
             }
         } else if let Some(stream) = fmp4.as_mut() {
             stream.push(chunk);
             let frames = stream.take();
             placer.update_formats(stream.seg.video.as_ref(), stream.seg.audio.as_ref());
             if !frames.is_empty() {
-                placer.place(av, entry, first_byte, frames);
+                placer.place(av, current, entry, first_byte, frames);
             }
         } else {
             head.extend_from_slice(chunk);
@@ -324,11 +334,11 @@ fn play(av: &Av, placer: &mut Placer, entry: &Entry, init: Option<&[u8]>, curren
         stream.finish();
         let frames = stream.take();
         placer.update_formats(stream.seg.video.as_ref(), stream.seg.audio.as_ref());
-        placer.place(av, entry, first_byte, frames);
+        placer.place(av, current, entry, first_byte, frames);
     } else if fmp4.is_none() && !head.is_empty() {
         let seg = demux::demux(&head, init);
         placer.update_formats(seg.video.as_ref(), seg.audio.as_ref());
-        placer.place(av, entry, first_byte, seg.frames);
+        placer.place(av, current, entry, first_byte, seg.frames);
     }
     placer.end_segment();
     Ok(())
@@ -360,7 +370,8 @@ pub(super) fn tick(av: &Arc<Av>, context: &ComponentContext, t: &mut Tick) {
         Some(b) if started => b + clock,
         _ => target,
     };
-    if started {
+    // Paused, the feed is stopped: no stall to handle, no seek to restart.
+    if started && !av.paused.load(Ordering::SeqCst) {
         let at_end = ended && position >= edge - 1.0;
         if !t.stalled && ahead < 0.05 && !at_end {
             t.stalled = true;

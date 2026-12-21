@@ -179,6 +179,8 @@ pub struct Hub {
     global_badges: Signal<Rc<HashMap<String, String>>>,
     /// By channel id.
     channels: Signal<HashMap<String, Rc<ChannelSets>>>,
+    /// The app's, which owns these signals: joins and loads run under it.
+    owner: Owner,
 }
 
 /// Where `core` sends every channel's chat events: one loop of the UI reads them.
@@ -202,6 +204,7 @@ impl Hub {
             global_twitch: signal(Rc::default()),
             global_badges: signal(Rc::default()),
             channels: signal(HashMap::new()),
+            owner: Owner::current(),
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let _ = EVENTS.set(tx);
@@ -235,9 +238,17 @@ impl Hub {
         hub
     }
 
+    /// Starts `future` under the app's owner: under the panel's effect, its
+    /// next run would cancel a join or a load half way.
+    fn spawn(self, future: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| {
+            spawn(future);
+        });
+    }
+
     fn load_twitch_globals(self) {
         let globals = self.global_twitch;
-        spawn(async move {
+        self.spawn(async move {
             match secousse_core::spawn(async { secousse_core::client().get_twitch_global_emotes().await }).await {
                 Ok(Ok(data)) => globals.set(Rc::new(twitch_emote_map(&data))),
                 Ok(Err(e)) => log::warn!("Twitch global emotes: {e:#}"),
@@ -343,7 +354,7 @@ impl Hub {
         self.connected.update(|m| {
             m.insert(ch.clone(), false);
         });
-        spawn(async move {
+        self.spawn(async move {
             let c = ch.clone();
             let res = secousse_core::spawn(async move { secousse_core::join_chat(&c, MAIN, tx).await }).await;
             let err = match res {
@@ -372,7 +383,7 @@ impl Hub {
             c.insert(id.clone(), Rc::default());
         });
         let channels = self.channels;
-        spawn(async move {
+        self.spawn(async move {
             let i = id.clone();
             let res = secousse_core::spawn(async move {
                 let client = secousse_core::client();

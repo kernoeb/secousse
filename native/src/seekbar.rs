@@ -61,6 +61,9 @@ pub struct Rewind {
     /// The broadcast whose VOD Twitch refused (sub-only, deleted).
     blocked: Signal<Option<String>>,
     now: Signal<f64>,
+    /// The tile's, which owns these signals: the VOD token loads under it, not
+    /// under the timeline, which an info refresh rebuilds.
+    owner: Owner,
 }
 
 thread_local! {
@@ -84,6 +87,7 @@ impl Rewind {
             started: signal(false),
             blocked: signal(None),
             now,
+            owner: Owner::current(),
         };
         // A new broadcast (or none) ends a rewind of the previous one.
         effect(move || {
@@ -137,7 +141,7 @@ impl Rewind {
                 return;
             }
             self.entering.set(true);
-            spawn(async move {
+            let task = async move {
                 let id = vod.clone();
                 let res = secousse_core::spawn(async move { secousse_core::client().get_vod_playback(&id).await }).await;
                 self.entering.set(false);
@@ -161,6 +165,9 @@ impl Rewind {
                     }
                     Err(e) => log::warn!("rewind {vod}: {e}"),
                 }
+            };
+            self.owner.run(|| {
+                spawn(task);
             });
             return;
         }
