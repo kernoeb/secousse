@@ -1,0 +1,492 @@
+//! One player with its controls, as the Tauri app's `VideoPlayer.tsx`: play
+//! and pause, sound, quality, fullscreen, the LIVE badge, the loading and
+//! offline states. The controls show while the pointer moves, then hide.
+
+use std::time::Duration;
+
+use nsh_core::desktop::WindowMode;
+use nsh_core::element::desktop::current_window;
+use nsh_core::prelude::*;
+use nsh_icon_lucide::Lucide;
+use serde_json::json;
+
+use crate::i18n::{t, tf, viewers};
+use crate::state::Ctx;
+use crate::style::{BASE, BORDER, ELEVATED, HOVER, LIVE, MUTED, TWITCH, WHITE, c, ca, label, tl};
+use crate::widgets::{avatar, lucide};
+
+/// As the Tauri app's `useIdleTimer(2500)`, in 500 ms ticks.
+const IDLE_TICKS: u32 = 5;
+const TICK: Duration = Duration::from_millis(500);
+const SLIDER_WIDTH: f32 = 80.0;
+const THUMB: f32 = 12.0;
+
+pub struct Options {
+    /// Muted because another tile has the focus.
+    pub force_muted: Box<dyn Fn() -> bool>,
+    /// A tile of a grid of several: sound settings are not saved.
+    pub compact: bool,
+    /// The fullscreen state the button and a double click toggle, if any.
+    pub fullscreen: Option<Signal<bool>>,
+}
+
+/// Shows the controls while the pointer moves, hides them about 2.5 s after
+/// it stops. One timer ticks while they show, however often the pointer moves.
+#[derive(Clone, Copy)]
+struct Idle {
+    active: Signal<bool>,
+    moved: Signal<bool>,
+    still: Signal<u32>,
+}
+
+impl Idle {
+    fn new() -> Self {
+        Idle { active: signal(false), moved: signal(false), still: signal(0) }
+    }
+
+    fn mark(self) {
+        self.moved.set(true);
+        if !self.active.get_untracked() {
+            self.active.set(true);
+            self.still.set(0);
+            self.tick();
+        }
+    }
+
+    fn tick(self) {
+        set_timeout(TICK, move || {
+            if !self.active.get_untracked() {
+                return;
+            }
+            if self.moved.get_untracked() {
+                self.moved.set(false);
+                self.still.set(0);
+            } else {
+                self.still.update(|n| *n += 1);
+            }
+            if self.still.get_untracked() >= IDLE_TICKS {
+                self.active.set(false);
+            } else {
+                self.tick();
+            }
+        });
+    }
+
+    fn reset(self) {
+        self.active.set(false);
+    }
+}
+
+/// What one player shows and asks for.
+#[derive(Clone, Copy)]
+struct State {
+    paused: Signal<bool>,
+    muted: Signal<bool>,
+    volume: Signal<f64>,
+    volume_hover: Signal<bool>,
+    /// The renditions (name, height), best first.
+    levels: Signal<Vec<(String, u32)>>,
+    /// The quality picked: None for Auto.
+    choice: Signal<Option<String>>,
+    /// The saved height was tried against the first list of renditions.
+    initialized: Signal<bool>,
+    menu: Signal<bool>,
+    loading: Signal<bool>,
+}
+
+pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
+    let Options { force_muted, compact, fullscreen } = opts;
+    let force = computed(force_muted);
+    let (volume, saved_muted) = ctx.prefs.with_untracked(|p| (p.volume, p.muted));
+    let s = State {
+        paused: signal(false),
+        muted: signal(false),
+        volume: signal(volume),
+        volume_hover: signal(false),
+        levels: signal(Vec::new()),
+        choice: signal(None),
+        initialized: signal(false),
+        menu: signal(false),
+        loading: signal(true),
+    };
+    // In a grid the focused tile has the sound whatever was saved, so focus
+    // moves hold no surprise; alone, the saved mute holds.
+    effect(move || {
+        let on = force.get() || (!compact && saved_muted);
+        untracked(|| s.muted.set(on));
+    });
+    let offline = {
+        let ch = channel.to_owned();
+        computed(move || ctx.info.with(|i| i.get(&ch).is_some_and(|c| c.stream.is_none())))
+    };
+    let ch = channel.to_owned();
+    view().flex_1().min_h(px(0.0)).min_w(px(0.0)).bg(c(0)).child(dynamic(move || {
+        if offline.get() {
+            offline_view(ctx, &ch).into_element()
+        } else {
+            live_view(ctx, &ch, s, force, compact, fullscreen).into_element()
+        }
+    }))
+}
+
+fn offline_view(ctx: Ctx, channel: &str) -> View {
+    let info = ctx.info.with_untracked(|i| i.get(channel).cloned());
+    let name = info.as_ref().map(|c| c.display_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| channel.to_owned());
+    let pic = info.map(|c| c.avatar).filter(|a| !a.is_empty());
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .bg(c(BASE))
+        .child(
+            view()
+                .items_center()
+                .gap(px(16.0))
+                .child(pic.map(|a| avatar(a, 96.0).border(px(4.0)).border_color(c(BORDER))))
+                .child(
+                    view()
+                        .items_center()
+                        .child(label(name, 20.0, WHITE).font_weight(FontWeight::BOLD))
+                        .child(tl("channel.offlineLong", 16.0, MUTED).mt(px(4.0))),
+                ),
+        )
+}
+
+fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: bool, fullscreen: Option<Signal<bool>>) -> View {
+    let idle = Idle::new();
+    // A new player: back from offline, or a new broadcast.
+    untracked(|| s.loading.set(true));
+    let show = move || idle.active.get() || s.paused.get() || s.menu.get();
+    let saved_height = ctx.prefs.with_untracked(|p| p.preferred_quality_height);
+    let quality = move || match s.choice.get() {
+        Some(name) => json!(name),
+        None if !s.initialized.get() && saved_height > 0 => json!(saved_height),
+        None => serde_json::Value::Null,
+    };
+    let player = native(crate::player::NAME)
+        .test_id(&format!("video-{channel}"))
+        .prop("channel", json!(channel))
+        .prop("muted", move || json!(s.muted.get()))
+        .prop("volume", move || json!(s.volume.get()))
+        .prop("paused", move || json!(s.paused.get()))
+        .prop("quality", quality)
+        .on_native_event(move |e: &NativeEvent| match &*e.name {
+            "playing" => s.loading.set(!e.data.get("playing").and_then(serde_json::Value::as_bool).unwrap_or(false)),
+            "levels" => take_levels(ctx, s, &e.data),
+            _ => {}
+        })
+        .flex_1();
+    let stream = {
+        let ch = channel.to_owned();
+        computed(move || ctx.info.with(|i| i.get(&ch).and_then(|c| c.stream.as_ref().map(|s| s.viewers))))
+    };
+    view()
+        .test_id(&format!("player-{channel}"))
+        .flex_1()
+        .min_h(px(0.0))
+        .min_w(px(0.0))
+        .bg(c(0))
+        .overflow_hidden()
+        .cursor(move || if show() { Cursor::Default } else { Cursor::None })
+        .on_mouse_move(move |_: &MouseEvent| idle.mark())
+        .on_mouse_leave(move |_: &MouseEvent| idle.reset())
+        .child(player)
+        // Over the video: a double click toggles fullscreen.
+        .child(view().absolute().inset(px(0.0)).on_press(move |e: &PressEvent| {
+            if e.clicks == 2
+                && let Some(full) = fullscreen
+            {
+                full.update(|f| *f = !*f);
+            }
+        }))
+        .child(dynamic(move || {
+            s.loading.get().then(|| {
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .bg(ca(0, 0.5))
+                    .gap(px(12.0))
+                    .child(lucide(Lucide::LoaderCircle, 40.0, TWITCH).animate_spin())
+                    .child(tl("player.loading", 14.0, WHITE))
+            })
+        }))
+        .child(dynamic(move || {
+            let n = stream.get()?;
+            show().then(|| {
+                view()
+                    .absolute()
+                    .top(px(16.0))
+                    .left(px(16.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .bg(c(LIVE))
+                            .child(view().size(px(8.0)).rounded(px(4.0)).bg(c(WHITE)).animate_pulse())
+                            .child(tl("player.live", 12.0, WHITE).font_weight(FontWeight::BOLD)),
+                    )
+                    .child(view().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(move || viewers(n)).text_size(px(12.0)).text_color(c(WHITE))))
+            })
+        }))
+        .child(dynamic(move || show().then(|| controls(ctx, s, force, compact, fullscreen))))
+        .child(dynamic(move || s.menu.get().then(|| quality_menu(ctx, s))))
+}
+
+/// The list of renditions; the first one also applies the saved height.
+fn take_levels(ctx: Ctx, s: State, data: &serde_json::Value) {
+    let mut list: Vec<(String, u32)> = data
+        .get("levels")
+        .and_then(serde_json::Value::as_array)
+        .map_or_else(Vec::new, |a| {
+            a.iter()
+                .filter_map(|l| Some((l.get("name")?.as_str()?.to_owned(), u32::try_from(l.get("height")?.as_u64()?).ok()?)))
+                .collect()
+        });
+    list.sort_by_key(|l| std::cmp::Reverse(l.1));
+    if !s.initialized.get_untracked() {
+        let h = ctx.prefs.with_untracked(|p| p.preferred_quality_height);
+        if let Some((name, _)) = list.iter().find(|(_, lh)| i64::from(*lh) == h) {
+            s.choice.set(Some(name.clone()));
+        }
+        s.initialized.set(true);
+    }
+    if s.levels.with_untracked(|l| *l != list) {
+        s.levels.set(list);
+    }
+}
+
+#[allow(clippy::too_many_lines, reason = "one overlay, in the order the Tauri app lays it out")]
+fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: bool, fullscreen: Option<Signal<bool>>) -> View {
+    let set_volume = move |v: f64| {
+        // A drag reports every move: only a new step is applied and saved.
+        if force.get_untracked() || (s.volume.get_untracked() == v && s.muted.get_untracked() == (v == 0.0)) {
+            return;
+        }
+        s.volume.set(v);
+        let muted = v == 0.0;
+        if s.muted.get_untracked() != muted {
+            s.muted.set(muted);
+        }
+        if !compact {
+            ctx.prefs.update(|p| {
+                p.volume = v;
+                p.muted = muted;
+            });
+        }
+    };
+    let toggle_mute = move || {
+        if force.get_untracked() {
+            return;
+        }
+        let next = !s.muted.get_untracked();
+        s.muted.set(next);
+        if !compact {
+            ctx.prefs.update(|p| p.muted = next);
+        }
+    };
+    let play = view()
+        .test_id("play")
+        .p(px(8.0))
+        .rounded(px(4.0))
+        .cursor(Cursor::Pointer)
+        .hover(|st| st.bg(ca(WHITE, 0.2)))
+        .on_press(move || s.paused.update(|p| *p = !*p))
+        .child(dynamic(move || lucide(if s.paused.get() { Lucide::Play } else { Lucide::Pause }, 20.0, WHITE)));
+    let hint = dynamic(move || {
+        s.volume_hover.get().then(|| {
+            let text = if force.get() {
+                t("player.mutedUnfocused")
+            } else if s.muted.get() {
+                t("player.muted")
+            } else {
+                #[allow(clippy::cast_possible_truncation, reason = "0 to 100")]
+                let percent = (s.volume.get() * 100.0).round() as i64;
+                tf("player.volume", &[("percent", &percent.to_string())])
+            };
+            view()
+                .absolute()
+                .bottom(px(44.0))
+                .left(px(0.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .bg(c(ELEVATED))
+                .border_1()
+                .border_color(c(BORDER))
+                .child(label(text, 12.0, WHITE).whitespace_nowrap())
+        })
+    });
+    let mute = view()
+        .test_id("mute")
+        .p(px(8.0))
+        .rounded(px(4.0))
+        .cursor(move || if force.get() { Cursor::NotAllowed } else { Cursor::Pointer })
+        .opacity(move || if force.get() { 0.5_f32 } else { 1.0 })
+        .hover(|st| st.bg(ca(WHITE, 0.2)))
+        .on_press(toggle_mute)
+        .child(dynamic(move || {
+            let off = s.muted.get() || s.volume.get() == 0.0;
+            lucide(if off { Lucide::VolumeX } else { Lucide::Volume2 }, 20.0, WHITE)
+        }));
+    let slider = dynamic(move || (s.volume_hover.get() && !force.get()).then(|| slider(s, set_volume)));
+    let volume = view()
+        .flex_row()
+        .items_center()
+        .on_mouse_enter(move |_: &MouseEvent| s.volume_hover.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| s.volume_hover.set(false))
+        .child(hint)
+        .child(mute)
+        .child(slider);
+    let quality = view()
+        .test_id("quality")
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .p(px(8.0))
+        .rounded(px(4.0))
+        .cursor(Cursor::Pointer)
+        .hover(|st| st.bg(ca(WHITE, 0.2)))
+        .on_press(move || s.menu.update(|m| *m = !*m))
+        .child(lucide(Lucide::Settings, 20.0, WHITE))
+        .child(text(move || s.choice.get().unwrap_or_else(|| t("player.auto"))).text_size(px(12.0)).text_color(c(WHITE)));
+    let full = fullscreen.map(|f| {
+        view()
+            .p(px(8.0))
+            .rounded(px(4.0))
+            .cursor(Cursor::Pointer)
+            .hover(|st| st.bg(ca(WHITE, 0.2)))
+            .on_press(move || f.update(|v| *v = !*v))
+            .child(dynamic(move || lucide(if f.get() { Lucide::Minimize } else { Lucide::Maximize }, 20.0, WHITE)))
+    });
+    view()
+        .absolute()
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .p(px(8.0))
+        .bg_linear_to_t()
+        .gradient_from(ca(0, 0.8))
+        .gradient_to(ca(0, 0.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(play)
+                .child(volume)
+                .child(view().flex_1())
+                .child(quality)
+                .child(full),
+        )
+}
+
+/// The volume slider: a 4-point track and a 12-point thumb, in steps of 5 %.
+fn slider(s: State, set: impl Fn(f64) + Copy + 'static) -> View {
+    let at = move |x: f32| {
+        let f = f64::from(((x - THUMB / 2.0) / (SLIDER_WIDTH - THUMB)).clamp(0.0, 1.0));
+        (f * 20.0).round() / 20.0
+    };
+    #[allow(clippy::cast_possible_truncation, reason = "0 to 1")]
+    let left = move || px(if s.muted.get() { 0.0 } else { s.volume.get() as f32 } * (SLIDER_WIDTH - THUMB));
+    view()
+        .w(px(SLIDER_WIDTH))
+        .h(px(28.0))
+        .justify_center()
+        .cursor(Cursor::Pointer)
+        .on_press_down(move |e: &PressEvent| set(at(e.position.x.0)))
+        .on_mouse_move(move |e: &MouseEvent| {
+            if e.pressed_button.is_some() {
+                set(at(e.position.x.0));
+            }
+        })
+        .child(view().h(px(4.0)).rounded(px(2.0)).bg(ca(WHITE, 0.3)))
+        .child(
+            view()
+                .absolute()
+                .top(px(8.0))
+                .left(left)
+                .size(px(THUMB))
+                .rounded(px(THUMB / 2.0))
+                .bg(c(WHITE)),
+        )
+}
+
+fn quality_menu(ctx: Ctx, s: State) -> View {
+    let pick = move |level: Option<(String, u32)>| {
+        let height = level.as_ref().map_or(-1, |(_, h)| i64::from(*h));
+        s.choice.set(level.map(|(n, _)| n));
+        ctx.prefs.update(|p| p.preferred_quality_height = height);
+        s.menu.set(false);
+    };
+    let item = move |name: String, level: Option<(String, u32)>| {
+        let on = s.choice.with_untracked(|c| c.as_ref() == level.as_ref().map(|(n, _)| n));
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(12.0))
+            .py(px(8.0))
+            .cursor(Cursor::Pointer)
+            .hover(|st| st.bg(c(HOVER)))
+            .on_press(move || pick(level.clone()))
+            .child(label(name, 14.0, if on { TWITCH } else { WHITE }))
+            .child(on.then(|| label("✓", 12.0, TWITCH)))
+    };
+    let levels = s.levels.get();
+    view()
+        .absolute()
+        .inset(px(0.0))
+        // A press outside the menu closes it.
+        .on_press(move || s.menu.set(false))
+        .child(
+            view()
+                .absolute()
+                .bottom(px(60.0))
+                .right(px(8.0))
+                .min_w(px(140.0))
+                .rounded(px(8.0))
+                .overflow_hidden()
+                .bg(c(ELEVATED))
+                .border_1()
+                .border_color(c(BORDER))
+                .on_press(|| {})
+                .child(view().p(px(8.0)).border_b_1().border_color(c(BORDER)).child(tl("player.quality", 12.0, MUTED).font_weight(FontWeight::SEMIBOLD)))
+                .child(
+                    scroll()
+                        .max_h(px(256.0))
+                        .child(item(t("player.auto"), None))
+                        .children(levels.into_iter().map(move |l| item(l.0.clone(), Some(l)))),
+                ),
+        )
+}
+
+/// Keeps the window's real fullscreen and `full` in step, both ways: the
+/// green button and the system's shortcuts change it too.
+pub fn follow_window_fullscreen(full: Signal<bool>) {
+    let win = current_window();
+    let last = signal(full.get_untracked());
+    let w = win.clone();
+    effect(move || {
+        let on = full.get();
+        if untracked(|| last.get()) != on {
+            last.set(on);
+            w.set_mode(if on { WindowMode::FullScreen } else { WindowMode::Normal });
+        }
+    });
+    win.on_mode_change(move |mode, _| {
+        let on = mode == WindowMode::FullScreen;
+        last.set(on);
+        if full.get_untracked() != on {
+            full.set(on);
+        }
+    });
+}

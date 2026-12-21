@@ -1,7 +1,177 @@
-//! Channels in windows of their own.
+//! Channels in windows of their own, as the Tauri app's `PopoutApp.tsx`: the
+//! player, a chat to show or hide, and a pin that keeps the window on top.
 
-use crate::state::Ctx;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
-pub fn open(_ctx: Ctx, login: &str) {
-    log::info!("pop-out for {login}: not built yet");
+use nsh_core::desktop::{WindowAttributes, WindowLevel};
+use nsh_core::element::desktop::{WindowRef, current_window, window};
+use nsh_core::prelude::*;
+use nsh_icon_lucide::Lucide;
+
+use crate::i18n::t;
+use crate::state::{Ctx, REFRESH_EVERY};
+use crate::style::{BASE, BORDER, FG, HOVER, LIVE, MUTED, SURFACE, TWITCH, WHITE, c, label};
+use crate::widgets::{avatar, lucide, tip};
+
+thread_local! {
+    /// The open pop-outs by channel, to bring one forward instead of opening it twice.
+    static OPEN: RefCell<HashMap<String, WindowRef>> = RefCell::new(HashMap::new());
+}
+
+/// Opens `login` in its own window, or brings its window forward.
+pub fn open(ctx: Ctx, login: &str) {
+    if ctx.popouts.with_untracked(|p| p.iter().any(|c| c == login)) {
+        if let Some(w) = OPEN.with(|o| o.borrow().get(login).cloned()) {
+            w.restore();
+            w.focus();
+        }
+        return;
+    }
+    ctx.popouts.update(|p| p.push(login.to_owned()));
+    ctx.load_info(login);
+}
+
+/// Every pop-out window. Their channels' info refreshes with the grid's.
+pub fn windows(ctx: Ctx) -> AnyElement {
+    set_interval(REFRESH_EVERY, move || {
+        for ch in ctx.popouts.get_untracked() {
+            ctx.load_info(&ch);
+        }
+    });
+    each(ctx.popouts, String::clone, move |login, _| popout(ctx, login.get_untracked()))
+}
+
+fn popout(ctx: Ctx, login: String) -> nsh_core::element::desktop::Window {
+    let pinned = signal(false);
+    let attributes = move || {
+        let mut a = WindowAttributes::default();
+        a.min_size = Some(Some(size(px(320.0), px(180.0))));
+        a.level = Some(if pinned.get() { WindowLevel::Floating } else { WindowLevel::Normal });
+        a
+    };
+    let closing = login.clone();
+    window()
+        .id(format!("popout-{login}"))
+        .title(format!("Secousse — {login}"))
+        .default_size(size(px(960.0), px(540.0)))
+        .attributes(attributes)
+        .on_open_change(move |change| {
+            if !change.open {
+                ctx.popouts.update(|p| p.retain(|c| c != &closing));
+            }
+        })
+        .content(move || content(ctx, &login, pinned))
+}
+
+fn content(ctx: Ctx, login: &str, pinned: Signal<bool>) -> View {
+    let win = current_window();
+    OPEN.with(|o| o.borrow_mut().insert(login.to_owned(), win));
+    let gone = login.to_owned();
+    cleanup(move || {
+        OPEN.with(|o| o.borrow_mut().remove(&gone));
+    });
+    let full = signal(false);
+    crate::controls::follow_window_fullscreen(full);
+    let chat_open = signal(false);
+    let player = crate::controls::player(
+        ctx,
+        login,
+        crate::controls::Options { force_muted: Box::new(|| false), compact: false, fullscreen: Some(full) },
+    );
+    view()
+        .flex_1()
+        .bg(c(BASE))
+        .text_color(c(FG))
+        .child(dynamic({
+            let login = login.to_owned();
+            move || (!full.get()).then(|| header(ctx, &login, chat_open, pinned))
+        }))
+        .child(
+            view()
+                .flex_1()
+                .flex_row()
+                .min_h(px(0.0))
+                .child(view().flex_1().min_w(px(0.0)).bg(c(BASE)).child(player))
+                .child(dynamic(move || chat_open.get().then(chat_placeholder))),
+        )
+}
+
+fn header(ctx: Ctx, login: &str, chat_open: Signal<bool>, pinned: Signal<bool>) -> View {
+    let ch = login.to_owned();
+    let info = move || ctx.info.with(|i| i.get(&ch).cloned());
+    let fallback = login.to_owned();
+    view()
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(12.0))
+        .py(px(8.0))
+        .bg(c(SURFACE))
+        .border_b_1()
+        .border_color(c(BORDER))
+        .child(dynamic(move || {
+            let info = info();
+            let name = info.as_ref().map(|c| c.display_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| fallback.clone());
+            let live = info.as_ref().is_some_and(|c| c.stream.is_some());
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .min_w(px(0.0))
+                .child(info.map(|c| c.avatar).filter(|a| !a.is_empty()).map(|a| avatar(a, 24.0)))
+                .child(label(name, 14.0, FG).font_weight(FontWeight::SEMIBOLD).truncate())
+                .child(live.then(|| {
+                    view()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .bg(c(LIVE))
+                        .child(text(move || t("player.live")).text_size(px(10.0)).font_weight(FontWeight::BOLD).text_color(c(WHITE)))
+                }))
+        }))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(toggle(chat_open, "popout.toggleChat", |_| Lucide::MessageSquare))
+                .child(toggle(pinned, "popout.alwaysOnTop", |on| if on { Lucide::Pin } else { Lucide::PinOff })),
+        )
+}
+
+fn toggle(on: Signal<bool>, hint: &'static str, icon: fn(bool) -> nsh_icon::Icon) -> View {
+    view()
+        .p(px(6.0))
+        .rounded(px(4.0))
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.bg(c(HOVER)))
+        .tooltip(tip(t(hint)))
+        .on_press(move || on.update(|v| *v = !*v))
+        .child(dynamic(move || {
+            let v = on.get();
+            lucide(icon(v), 16.0, if v { TWITCH } else { FG })
+        }))
+}
+
+/// The chat column. `chat::panel` follows the main window's focused tile,
+/// so the pop-out cannot show its messages yet.
+fn chat_placeholder() -> View {
+    view()
+        .w(px(340.0))
+        .flex_none()
+        .bg(c(SURFACE))
+        .border_l_1()
+        .border_color(c(BORDER))
+        .child(
+            view()
+                .h(px(50.0))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .border_b_1()
+                .border_color(c(BORDER))
+                .child(text(move || t("chat.title").to_uppercase()).text_size(px(12.0)).text_color(c(MUTED)).font_weight(FontWeight::BOLD)),
+        )
 }

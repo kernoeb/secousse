@@ -2,6 +2,7 @@
 
 mod browse;
 mod chat;
+mod controls;
 mod demux;
 mod grid;
 mod i18n;
@@ -43,8 +44,12 @@ pub fn App() -> impl IntoElement {
     let hub = chat::Hub::new(ctx);
     let full = ctx.fullscreen;
     let content = move || {
+        controls::follow_window_fullscreen(full);
+        // A memo: any other change of the preferences (volume, quality)
+        // must not rebuild the players.
+        let empty = computed(move || ctx.prefs.with(|p| p.grid_channels.is_empty()));
         let main = dynamic(move || {
-            if ctx.prefs.with(|p| p.grid_channels.is_empty()) {
+            if empty.get() {
                 browse::browse(ctx).into_element()
             } else {
                 view()
@@ -79,11 +84,12 @@ pub fn App() -> impl IntoElement {
     attributes.title_bar = Some(bar);
     let shown = signal(true);
     nsh_core::element::desktop::on_reopen(move || shown.set(true));
-    app_window()
+    let main = app_window()
         .id("main")
         .restore_bounds(true)
         .attributes(attributes)
         .open(shown)
         .on_open_change(move |change| shown.set(change.open))
-        .content(content)
+        .content(content);
+    view().child(main).child(popout::windows(ctx))
 }
