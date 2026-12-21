@@ -77,6 +77,7 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
             compact: multi,
             fullscreen: Some(ctx.fullscreen),
             rewind: Some(crate::seekbar::Slot::Grid),
+            focus: Some(std::rc::Rc::new(move || ctx.focus(index.get_untracked()))),
         },
     );
     let hovered = signal(false);

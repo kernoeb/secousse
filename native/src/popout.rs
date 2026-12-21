@@ -97,7 +97,7 @@ fn content(ctx: Ctx, hub: Hub, login: &str, pinned: Signal<bool>) -> View {
     let player = crate::controls::player(
         ctx,
         login,
-        crate::controls::Options { force_muted: Box::new(|| false), compact: computed(|| false), fullscreen: Some(full), rewind: Some(crate::seekbar::Slot::Popout) },
+        crate::controls::Options { force_muted: Box::new(|| false), compact: computed(|| false), fullscreen: Some(full), rewind: Some(crate::seekbar::Slot::Popout), focus: None },
     );
     view()
         .flex_1()

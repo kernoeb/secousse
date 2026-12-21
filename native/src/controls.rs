@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use nsh_core::desktop::WindowMode;
 use nsh_core::element::desktop::current_window;
+use std::rc::Rc;
+
 use nsh_core::prelude::*;
 use nsh_icon_lucide::Lucide;
 use serde_json::json;
@@ -31,6 +33,8 @@ pub struct Options {
     pub fullscreen: Option<Signal<bool>>,
     /// Where the player is, for its rewind controls.
     pub rewind: Option<crate::seekbar::Slot>,
+    /// A click on the video: a grid tile takes the focus.
+    pub focus: Option<Rc<dyn Fn()>>,
 }
 
 /// Shows the controls while the pointer moves, hides them about 2.5 s after
@@ -101,7 +105,7 @@ struct State {
 }
 
 pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
-    let Options { force_muted, compact, fullscreen, rewind } = opts;
+    let Options { force_muted, compact, fullscreen, rewind, focus } = opts;
     let force = computed(force_muted);
     let volume = ctx.prefs.with_untracked(|p| p.volume);
     let s = State {
@@ -131,7 +135,7 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
         if offline.get() {
             offline_view(ctx, &ch).into_element()
         } else {
-            live_view(ctx, &ch, s, force, compact, fullscreen, rewind).into_element()
+            live_view(ctx, &ch, s, force, compact, fullscreen, rewind, focus.clone()).into_element()
         }
     }))
 }
@@ -159,7 +163,17 @@ fn offline_view(ctx: Ctx, channel: &str) -> View {
         )
 }
 
-fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: Memo<bool>, fullscreen: Option<Signal<bool>>, slot: Option<crate::seekbar::Slot>) -> View {
+#[allow(clippy::too_many_arguments, reason = "the player's parts, passed once")]
+fn live_view(
+    ctx: Ctx,
+    channel: &str,
+    s: State,
+    force: Memo<bool>,
+    compact: Memo<bool>,
+    fullscreen: Option<Signal<bool>>,
+    slot: Option<crate::seekbar::Slot>,
+    focus: Option<Rc<dyn Fn()>>,
+) -> View {
     let rewind = slot.map(|slot| crate::seekbar::attach(ctx, slot, channel));
     // A grid of several goes fullscreen from its bar only.
     let fullscreen = move || fullscreen.filter(|_| !compact.get());
@@ -188,6 +202,18 @@ fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: Memo
         .prop("rewind", move || rewind.map_or(serde_json::Value::Null, |r| r.prop()))
         .on_native_event(move |e: &NativeEvent| {
             match &*e.name {
+                // The video's own view reports its clicks: NSH gives a hosted
+                // view its mouse events, past the views laid over it.
+                "press" => {
+                    if let Some(focus) = &focus {
+                        focus();
+                    }
+                    if e.data.get("clicks").and_then(serde_json::Value::as_i64) == Some(2)
+                        && let Some(full) = untracked(fullscreen)
+                    {
+                        full.update(|f| *f = !*f);
+                    }
+                }
                 "playing" => {
                     let playing = e.data.get("playing").and_then(serde_json::Value::as_bool).unwrap_or(false);
                     s.loading.set(!playing);
