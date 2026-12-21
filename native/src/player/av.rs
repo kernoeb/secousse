@@ -5,6 +5,7 @@
 
 use std::ptr::{self, NonNull};
 
+use dispatch2::DispatchQueue;
 use nsh_platform_macos::{
     objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::ProtocolObject},
     objc2_app_kit::NSView,
@@ -27,6 +28,20 @@ fn time(seconds: f64) -> CMTime {
     #[allow(clippy::cast_possible_truncation, reason = "ticks of a stream's clock, far below i64's range")]
     let value = (seconds * 90_000.0).round() as i64;
     CMTime { value, timescale: 90_000, flags: CMTimeFlags::Valid, epoch: 0 }
+}
+
+/// Runs `f` where the last reference to a player may be dropped.
+pub fn on_main(f: impl FnOnce() + Send + 'static) {
+    DispatchQueue::main().exec_async(f);
+}
+
+/// The view that shows the picture.
+pub struct Host(Retained<NSView>);
+
+impl Host {
+    pub fn view(&self) -> Retained<NSView> {
+        self.0.clone()
+    }
 }
 
 /// What the decoder needs to know before the first frame.
@@ -173,8 +188,10 @@ unsafe impl Send for Output {}
 unsafe impl Sync for Output {}
 
 impl Output {
-    /// The renderers, and the view that shows the picture.
-    pub fn new(main: MainThreadMarker) -> (Self, Retained<NSView>) {
+    /// The renderers, and what shows the picture.
+    pub fn new() -> (Self, Host) {
+        #[allow(clippy::expect_used, reason = "NSH makes every native view on the main thread")]
+        let main = MainThreadMarker::new().expect("a view is made on the main thread");
         // SAFETY: plain constructors and setup, on the main thread.
         let output = unsafe {
             let layer = AVSampleBufferDisplayLayer::new();
@@ -196,7 +213,7 @@ impl Output {
         if std::env::var_os("SECOUSSE_MUTE").is_some() {
             output.set_muted(true);
         }
-        (output, view)
+        (output, Host(view))
     }
 
     /// Decodes and shows a video frame at its time.
@@ -270,6 +287,12 @@ impl Output {
     pub fn needs_flush(&self) -> bool {
         // SAFETY: reads a value.
         unsafe { self.video.requiresFlushToResumeDecoding() }
+    }
+
+    /// Unknown here: the renderer does not say.
+    #[allow(clippy::unused_self, reason = "the same interface on every system")]
+    pub fn shown(&self) -> Option<u32> {
+        None
     }
 
     /// Why the video decoder failed.

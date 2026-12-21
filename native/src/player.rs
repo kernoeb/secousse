@@ -1,8 +1,6 @@
-//! `secousse.player` on `AVSampleBufferDisplayLayer`: our Rust code fetches
-//! and demuxes Twitch's segments, and `AVFoundation` decodes (`VideoToolbox`) and
-//! shows them (Core Animation), audio through `AVSampleBufferAudioRenderer`,
-//! both on one `AVSampleBufferRenderSynchronizer` clock. We own the buffer,
-//! so the catch-up is ours.
+//! `secousse.player`: our Rust code fetches and demuxes Twitch's segments, and
+//! the system decodes and shows them with the sound on one clock (`av.rs` on
+//! macOS, `wmf.rs` on Windows). We own the buffer, so the catch-up is ours.
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -10,20 +8,24 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dispatch2::DispatchQueue;
 use nsh_core::JsonValue;
-use nsh_platform_macos::{
-    ComponentContext, Components, NativeComponent,
-    objc2::{MainThreadMarker, rc::Retained},
-    objc2_app_kit::NSView,
-};
+#[cfg(target_os = "macos")]
+use nsh_platform_macos as platform;
+#[cfg(windows)]
+use nsh_platform_windows as platform;
+use platform::{ComponentContext, Components, NativeComponent};
 use serde_json::json;
 
 use crate::demux::{self, AudioFormat, Frame, VideoFormat};
 use crate::time::now_ms;
 use crate::twitch;
 
-mod av;
+#[cfg(target_os = "macos")]
+#[path = "player/av.rs"]
+mod out;
+#[cfg(windows)]
+#[path = "player/wmf.rs"]
+mod out;
 mod vod;
 
 /// Where each segment starts on our clock, for the latency.
@@ -48,7 +50,7 @@ const START_CUSHION: f64 = 1.0;
 
 /// A player's state, shared by its threads.
 struct Av {
-    out: av::Output,
+    out: out::Output,
     timeline: Mutex<Timeline>,
     alive: AtomicBool,
     generation: AtomicU64,
@@ -109,7 +111,7 @@ impl Av {
 }
 
 struct SbufPlayer {
-    view: Retained<NSView>,
+    host: out::Host,
     av: Arc<Av>,
     context: ComponentContext,
     channel: Option<String>,
@@ -126,9 +128,7 @@ pub fn register(components: &Components) {
 
 impl SbufPlayer {
     fn new(context: ComponentContext) -> Self {
-        #[allow(clippy::expect_used, reason = "NSH makes every native view on the main thread")]
-        let main = MainThreadMarker::new().expect("a view is made on the main thread");
-        let (out, view) = av::Output::new(main);
+        let (out, host) = out::Output::new();
         let av = Arc::new(Av {
             out,
             timeline: Mutex::default(),
@@ -146,7 +146,7 @@ impl SbufPlayer {
             want: Mutex::new(JsonValue::Null),
         });
         start_control(av.clone(), context.clone());
-        Self { view, av, context, channel: None }
+        Self { host, av, context, channel: None }
     }
 
     /// Pausing stops the feed and keeps the last frame. Playing again starts
@@ -409,7 +409,7 @@ fn get(url: &str) -> Result<(Vec<u8>, f64), twitch::Error> {
 struct Placer {
     ours: f64,
     offset: Option<f64>,
-    formats: (Option<(VideoFormat, av::Format)>, Option<(AudioFormat, av::Format)>),
+    formats: (Option<(VideoFormat, out::Format)>, Option<(AudioFormat, out::Format)>),
     /// This segment's shift, once its first video frame is known.
     shift: Option<f64>,
     /// Audio that arrived before this segment's first video frame.
@@ -435,12 +435,12 @@ impl Placer {
         if let Some(v) = video
             && self.formats.0.as_ref().is_none_or(|(old, _)| old != v)
         {
-            self.formats.0 = av::Format::video(v).map(|f| (v.clone(), f));
+            self.formats.0 = out::Format::video(v).map(|f| (v.clone(), f));
         }
         if let Some(a) = audio
             && self.formats.1.as_ref().is_none_or(|(old, _)| old != a)
         {
-            self.formats.1 = av::Format::audio(a).map(|f| (a.clone(), f));
+            self.formats.1 = out::Format::audio(a).map(|f| (a.clone(), f));
         }
     }
 
@@ -945,6 +945,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                     "arrival": arrival,
                     "extra": av.extra(),
                     "failed": failed,
+                    "shown": av.out.shown(),
                     "needsFlush": needs_flush,
                 });
                 // Several lines a second per stream: at info they would fill the log.
@@ -959,8 +960,27 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
 }
 
 impl NativeComponent for SbufPlayer {
-    fn view(&self) -> Retained<NSView> {
-        self.view.clone()
+    #[cfg(target_os = "macos")]
+    fn view(&self) -> platform::objc2::rc::Retained<platform::objc2_app_kit::NSView> {
+        self.host.view()
+    }
+
+    #[cfg(windows)]
+    fn composed(&self) -> bool {
+        true
+    }
+
+    #[cfg(windows)]
+    fn visual(
+        &mut self,
+        device: &windows::Win32::Graphics::DirectComposition::IDCompositionDesktopDevice,
+    ) -> Option<windows::Win32::Graphics::DirectComposition::IDCompositionVisual2> {
+        self.host.visual(device)
+    }
+
+    #[cfg(windows)]
+    fn placed(&mut self, at: Option<platform::Placement>) {
+        self.host.placed(at.as_ref());
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
@@ -1014,7 +1034,7 @@ impl Drop for SbufPlayer {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            DispatchQueue::main().exec_async(move || drop(av));
+            out::on_main(move || drop(av));
         });
     }
 }

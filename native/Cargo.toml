@@ -32,8 +32,18 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "objc2-core-audio-types"] }
 
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows = { version = "0.10.1", default-features = false }
+# The version of nsh-platform-windows: they share types.
+windows = { version = "0.62.2", features = [
+    "Foundation_Collections", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_MediaProperties", "Media_Playback", "Security_Cryptography", "Storage_Streams",
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+    "Win32_System_WinRT_Direct3D11",
+] }
+
 [workspace.lints.rust]
-# Only `src/player/av.rs`, which talks to AVFoundation, may allow it.
+# Only the two files that talk to the system's player may allow it:
+# `av.rs` and `wmf.rs` in `src/player/`.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "warn"
 unused_qualifications = "warn"

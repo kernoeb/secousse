@@ -11,7 +11,7 @@ pub mod logging;
 mod menu;
 mod mp4;
 mod navbar;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod player;
 mod popout;
 mod seekbar;
@@ -40,6 +40,13 @@ fn ui_set(registry: &mut Registry) {
 #[cfg(target_os = "macos")]
 #[native_components(macos)]
 pub fn components(components: &nsh_platform_macos::Components) {
+    logging::init();
+    player::register(components);
+}
+
+#[cfg(windows)]
+#[native_components(windows)]
+pub fn components(components: &nsh_platform_windows::Components) {
     logging::init();
     player::register(components);
 }

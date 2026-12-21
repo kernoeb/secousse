@@ -1,0 +1,76 @@
+name: Native app on Windows
+
+# Builds and tests `native/` on real Windows. Publishes nothing.
+on:
+  push:
+    branches: [feat/native-nsh]
+    paths: ["native/**", ".github/workflows/native-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows 11, as our users have. The other one is Windows Server,
+          # but x64, as their machines are.
+          - runner: windows-11-arm
+          - runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+          save-if: ${{ !cancelled() }}
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.10.1
+      - name: System
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion
+          Get-CimInstance Win32_SoundDevice | Select-Object Name, Status
+          Test-Path C:\Windows\System32\mfplat.dll
+          Test-Path C:\Windows\System32\Windows.Media.Playback.MediaPlayer.dll
+      - name: Unit tests
+        run: cargo test --lib
+      - name: Play lives
+        env:
+          SECOUSSE_MUTE: 1
+          SECOUSSE_DATA_DIR: ${{ runner.temp }}\secousse
+          RUST_LOG: warn,secousse_nsh=debug,secousse_core=info
+        run: |
+          mkdir -p shots "$(cygpath -u "$SECOUSSE_DATA_DIR")"
+          nsh test --target windows --headless live.test.tsx
+      - name: Player's numbers
+        if: ${{ !cancelled() }}
+        run: |
+          log="$(cygpath -u '${{ runner.temp }}')/secousse/logs/secousse.log"
+          grep -v 'stats {\|vod {' "$log" | grep -v device_id | cut -c1-220 | tail -60 || true
+          grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%4==0' || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: shots-${{ matrix.runner }}
+          path: |
+            native/shots
+            ${{ runner.temp }}/secousse/logs
+          if-no-files-found: ignore

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use nsh_core::JsonValue;
-use nsh_platform_macos::ComponentContext;
+use super::platform::ComponentContext;
 use serde_json::json;
 
 use super::{Av, Entry, Placer, START_CUSHION, demux, get, open};

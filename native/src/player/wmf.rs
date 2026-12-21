@@ -1,0 +1,577 @@
+//! The picture and the sound on Windows, as `av.rs` on macOS: the system's
+//! `MediaPlayer` decodes the frames we hand it through a `MediaStreamSource`
+//! and copies each picture into a swap chain NSH stacks under the controls.
+#![allow(unsafe_code)]
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use nsh_platform_windows::Placement;
+use windows::Foundation::{Rect, TimeSpan, TypedEventHandler};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
+use windows::Media::Core::{
+    AudioStreamDescriptor, MediaSource, MediaStreamSample, MediaStreamSource, MediaStreamSourceSampleRequest, MediaStreamSourceSampleRequestDeferral,
+    MediaStreamSourceSampleRequestedEventArgs, MediaStreamSourceStartingEventArgs, VideoStreamDescriptor,
+};
+use windows::Media::MediaProperties::{AudioEncodingProperties, VideoEncodingProperties};
+use windows::Media::Playback::{MediaPlaybackSession, MediaPlayer, MediaPlayerFailedEventArgs};
+use windows::Security::Cryptography::CryptographicBuffer;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
+};
+use windows::Win32::Graphics::DirectComposition::{IDCompositionDesktopDevice, IDCompositionVisual2, IDCompositionVisual3};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+};
+use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11SurfaceFromDXGISurface;
+use windows::core::{IInspectable, Interface, Result};
+
+use crate::demux::{AudioFormat, Frame, VideoFormat};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn span(seconds: f64) -> TimeSpan {
+    #[allow(clippy::cast_possible_truncation, reason = "100 ns ticks of a stream's clock, far below i64's range")]
+    let duration = (seconds.max(0.0) * 1e7).round() as i64;
+    TimeSpan { Duration: duration }
+}
+
+/// Runs `f` where the last reference to a player may be dropped: anywhere here.
+pub fn on_main(f: impl FnOnce() + Send + 'static) {
+    f();
+}
+
+/// What the decoder needs to know before the first frame.
+#[derive(Clone)]
+pub enum Format {
+    /// The parameter sets, each after a start code.
+    Video(Vec<u8>),
+    Audio { sample_rate: u32, channels: u16 },
+}
+
+const START_CODE: [u8; 4] = [0, 0, 0, 1];
+
+impl Format {
+    pub fn video(f: &VideoFormat) -> Option<Self> {
+        (!f.sps.is_empty() && !f.pps.is_empty()).then(|| Self::Video([&START_CODE[..], &f.sps, &START_CODE, &f.pps].concat()))
+    }
+
+    pub fn audio(f: &AudioFormat) -> Option<Self> {
+        rate_index(f.sample_rate)?;
+        Some(Self::Audio { sample_rate: f.sample_rate, channels: f.channels })
+    }
+}
+
+/// Our frames hold length-prefixed NAL units; the decoder wants start codes,
+/// and the parameter sets before each key frame.
+fn annex_b(frame: &Frame, sets: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(frame.data.len() + sets.len());
+    if frame.sync {
+        out.extend_from_slice(sets);
+    }
+    let mut rest = frame.data.as_slice();
+    while let Some((len, tail)) = rest.split_first_chunk::<4>() {
+        let len = u32::from_be_bytes(*len) as usize;
+        let Some((nal, after)) = tail.split_at_checked(len) else { break };
+        out.extend_from_slice(&START_CODE);
+        out.extend_from_slice(nal);
+        rest = after;
+    }
+    out
+}
+
+fn rate_index(sample_rate: u32) -> Option<u8> {
+    const RATES: [u32; 13] = [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350];
+    RATES.iter().position(|r| *r == sample_rate).and_then(|i| u8::try_from(i).ok())
+}
+
+/// An AAC-LC frame behind the ADTS header that says what it is.
+fn adts(data: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
+    let rate = rate_index(sample_rate).unwrap_or(3);
+    let channels = channels.to_le_bytes()[0] & 7;
+    let len = u32::try_from(data.len() + 7).unwrap_or(0) & 0x1fff;
+    let [_, _, high, low] = len.to_be_bytes();
+    let mut out = Vec::with_capacity(data.len() + 7);
+    out.extend_from_slice(&[
+        0xff,
+        0xf1,
+        (1 << 6) | (rate << 2) | (channels >> 2),
+        ((channels & 3) << 6) | (high >> 3),
+        (high << 5) | (low >> 3),
+        (low << 5) | 0x1f,
+        0xfc,
+    ]);
+    out.extend_from_slice(data);
+    out
+}
+
+/// A frame ready for the player, on our clock.
+struct Queued {
+    data: Vec<u8>,
+    pts: f64,
+    dts: f64,
+    duration: f64,
+    sync: bool,
+}
+
+impl Queued {
+    /// `base` is our time where the player's own clock starts.
+    fn sample(&self, base: f64) -> Result<MediaStreamSample> {
+        let sample = MediaStreamSample::CreateFromBuffer(&CryptographicBuffer::CreateFromByteArray(&self.data)?, span(self.pts - base))?;
+        sample.SetDecodeTimestamp(span(self.dts - base))?;
+        sample.SetDuration(span(self.duration))?;
+        sample.SetKeyFrame(self.sync)?;
+        Ok(sample)
+    }
+}
+
+/// One stream's frames, and the request waiting for one.
+#[derive(Default)]
+struct Lane {
+    queue: VecDeque<Queued>,
+    waiting: Option<(MediaStreamSourceSampleRequest, MediaStreamSourceSampleRequestDeferral)>,
+}
+
+/// What one source plays: replaced, with its source, at each flush.
+#[derive(Default)]
+struct Feed {
+    video: Mutex<Lane>,
+    audio: Mutex<Lane>,
+    base: Mutex<f64>,
+}
+
+impl Feed {
+    fn push(&self, lane: &Mutex<Lane>, frame: Queued) -> Result<()> {
+        let mut lane = lock(lane);
+        if let Some((request, deferral)) = lane.waiting.take() {
+            request.SetSample(&frame.sample(*lock(&self.base))?)?;
+            return deferral.Complete();
+        }
+        lane.queue.push_back(frame);
+        Ok(())
+    }
+
+    fn answer(&self, request: MediaStreamSourceSampleRequest) -> Result<()> {
+        let video = request.StreamDescriptor()?.cast::<VideoStreamDescriptor>().is_ok();
+        let mut lane = lock(if video { &self.video } else { &self.audio });
+        if let Some(frame) = lane.queue.pop_front() {
+            return request.SetSample(&frame.sample(*lock(&self.base))?);
+        }
+        let deferral = request.GetDeferral()?;
+        lane.waiting = Some((request, deferral));
+        Ok(())
+    }
+
+    /// Ends the source's waits: answered with nothing, it stops asking.
+    fn close(&self) {
+        for lane in [&self.video, &self.audio] {
+            let mut lane = lock(lane);
+            lane.queue.clear();
+            if let Some((_, deferral)) = lane.waiting.take() {
+                let _ = deferral.Complete();
+            }
+        }
+    }
+}
+
+/// The swap chain the frames land in, as large as the view.
+struct Screen {
+    device: ID3D11Device,
+    swap: IDXGISwapChain1,
+    /// The swap chain's size, locked while a frame is drawn.
+    size: Mutex<(u32, u32)>,
+    /// The view's size, in pixels: width in the high half.
+    wanted: AtomicU64,
+    /// Frames shown, for the tests.
+    shown: AtomicU32,
+}
+
+impl Screen {
+    fn new() -> Result<Self> {
+        let device = device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))?;
+        let size = (16, 9);
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: size.0,
+            Height: size.1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            ..Default::default()
+        };
+        // SAFETY: the player draws from its own thread, so the device takes its
+        // lock; then plain creation with a valid description.
+        let swap = unsafe {
+            let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+            let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            factory.CreateSwapChainForComposition(&device, &desc, None)?
+        };
+        Ok(Self { device, swap, size: Mutex::new(size), wanted: AtomicU64::new(0), shown: AtomicU32::new(0) })
+    }
+
+    /// Copies the player's current picture, fitted in the view.
+    fn draw(&self, player: &MediaPlayer) -> Result<()> {
+        let mut size = lock(&self.size);
+        let wanted = self.wanted.load(Ordering::Relaxed);
+        #[allow(clippy::cast_possible_truncation, reason = "two halves")]
+        let wanted = ((wanted >> 32) as u32, wanted as u32);
+        if wanted.0 == 0 || wanted.1 == 0 {
+            return Ok(());
+        }
+        if wanted != *size {
+            // SAFETY: no buffer of the swap chain is held here.
+            unsafe {
+                self.device.GetImmediateContext()?.ClearState();
+                self.swap.ResizeBuffers(0, wanted.0, wanted.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+            }
+            *size = wanted;
+        }
+        let session = player.PlaybackSession()?;
+        let picture = (session.NaturalVideoWidth()?, session.NaturalVideoHeight()?);
+        if picture.0 == 0 || picture.1 == 0 {
+            return Ok(());
+        }
+        // SAFETY: the back buffer of our swap chain, released before it is shown.
+        unsafe {
+            let back: IDXGISurface = self.swap.GetBuffer(0)?;
+            let target: IDirect3DSurface = CreateDirect3D11SurfaceFromDXGISurface(&back)?.cast()?;
+            player.CopyFrameToVideoSurfaceWithTargetRectangle(&target, fit(picture, wanted))?;
+            drop((back, target));
+            self.swap.Present(0, DXGI_PRESENT(0)).ok()?;
+        }
+        self.shown.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+fn device(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+    let mut device = None;
+    // SAFETY: plain creation into a local.
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            driver,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&raw mut device),
+            None,
+            None,
+        )?;
+    }
+    device.ok_or_else(windows::core::Error::empty)
+}
+
+/// The largest rectangle of `picture`'s shape centred in `view`.
+#[allow(clippy::cast_precision_loss, reason = "sizes in pixels")]
+fn fit(picture: (u32, u32), view: (u32, u32)) -> Rect {
+    let (pw, ph, vw, vh) = (picture.0 as f32, picture.1 as f32, view.0 as f32, view.1 as f32);
+    let scale = (vw / pw).min(vh / ph);
+    let (w, h) = ((pw * scale).round(), (ph * scale).round());
+    Rect { X: ((vw - w) / 2.0).floor(), Y: ((vh - h) / 2.0).floor(), Width: w, Height: h }
+}
+
+/// The player, and what it plays.
+struct Engine {
+    player: MediaPlayer,
+    session: MediaPlaybackSession,
+    screen: Arc<Screen>,
+    feed: Mutex<Arc<Feed>>,
+    formats: Mutex<(Option<Format>, Option<Format>)>,
+    /// The rate last asked for, as f32 bits.
+    rate: AtomicU32,
+    failed: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+/// The video and audio renderers on one clock. Without the system's media
+/// components (an "N" edition of Windows), it reports the failure instead.
+pub struct Output {
+    engine: std::result::Result<Engine, String>,
+}
+
+impl Engine {
+    fn new() -> Result<Self> {
+        let screen = Arc::new(Screen::new()?);
+        let player = MediaPlayer::new()?;
+        player.SetAutoPlay(false)?;
+        player.SetRealTimePlayback(true)?;
+        player.SetIsVideoFrameServerEnabled(true)?;
+        // Not a media app of its own in the volume panel and for media keys.
+        player.CommandManager()?.SetIsEnabled(false)?;
+        let to = Arc::clone(&screen);
+        player.VideoFrameAvailable(&TypedEventHandler::<MediaPlayer, IInspectable>::new(move |player, _| {
+            if let Err(e) = to.draw(player.ok()?) {
+                log::debug!("frame not drawn: {e}");
+            }
+            Ok(())
+        }))?;
+        let failed = Arc::new(AtomicBool::new(false));
+        let error = Arc::new(Mutex::new(None));
+        let (flag, text) = (Arc::clone(&failed), Arc::clone(&error));
+        player.MediaFailed(&TypedEventHandler::<MediaPlayer, MediaPlayerFailedEventArgs>::new(move |_, e| {
+            let e = e.ok()?;
+            *lock(&text) = Some(format!("{:?} {} {}", e.Error()?, e.ExtendedErrorCode()?, e.ErrorMessage()?));
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        }))?;
+        Ok(Self {
+            session: player.PlaybackSession()?,
+            player,
+            screen,
+            feed: Mutex::default(),
+            formats: Mutex::default(),
+            rate: AtomicU32::new(0),
+            failed,
+            error,
+        })
+    }
+
+    /// A new source over what is queued, its clock at 0 when ours is at `at`.
+    fn start(&self, rate: f32, at: f64) -> Result<()> {
+        let feed = Arc::clone(&lock(&self.feed));
+        *lock(&feed.base) = at;
+        let video = VideoStreamDescriptor::Create(&VideoEncodingProperties::CreateH264()?)?;
+        let source = match lock(&self.formats).1 {
+            Some(Format::Audio { sample_rate, channels }) => {
+                let audio = AudioEncodingProperties::CreateAacAdts(sample_rate, u32::from(channels), 160_000)?;
+                MediaStreamSource::CreateFromDescriptors(&video, &AudioStreamDescriptor::Create(&audio)?)?
+            }
+            _ => MediaStreamSource::CreateFromDescriptor(&video)?,
+        };
+        source.SetIsLive(true)?;
+        source.SetCanSeek(false)?;
+        // We buffer ourselves: the player starts on what it is given.
+        source.SetBufferTime(span(0.0))?;
+        source.Starting(&TypedEventHandler::<MediaStreamSource, MediaStreamSourceStartingEventArgs>::new(|_, e| {
+            e.ok()?.Request()?.SetActualStartPosition(span(0.0))
+        }))?;
+        source.SampleRequested(&TypedEventHandler::<MediaStreamSource, MediaStreamSourceSampleRequestedEventArgs>::new(move |_, e| {
+            feed.answer(e.ok()?.Request()?)
+        }))?;
+        self.player.SetSource(&MediaSource::CreateFromMediaStreamSource(&source)?)?;
+        self.session.SetPlaybackRate(f64::from(rate))?;
+        self.player.Play()
+    }
+
+    fn set_rate(&self, rate: f32, at: Option<f64>) -> Result<()> {
+        self.rate.store(rate.to_bits(), Ordering::Relaxed);
+        match at {
+            Some(at) if rate > 0.0 => self.start(rate, at),
+            Some(at) => {
+                *lock(&lock(&self.feed).base) = at;
+                self.player.Pause()
+            }
+            None if rate > 0.0 => {
+                self.session.SetPlaybackRate(f64::from(rate))?;
+                self.player.Play()
+            }
+            None => self.player.Pause(),
+        }
+    }
+
+    fn fail(&self, what: &str, e: &windows::core::Error) {
+        *lock(&self.error) = Some(format!("{what}: {e}"));
+        self.failed.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        lock(&self.feed).close();
+        let _ = self.player.Close();
+    }
+}
+
+impl Output {
+    /// The renderers, and what shows the picture.
+    pub fn new() -> (Self, Host) {
+        let engine = Engine::new().map_err(|e| format!("no media player: {e}"));
+        if let Err(e) = &engine {
+            log::error!("{e}");
+        }
+        let screen = engine.as_ref().ok().map(|e| (Arc::clone(&e.screen), e.player.clone()));
+        (Self { engine }, Host { screen, visuals: None })
+    }
+
+    fn push(&self, frames: &[&Frame], format: &Format, shift: f64) {
+        let Ok(engine) = &self.engine else { return };
+        let feed = Arc::clone(&lock(&engine.feed));
+        {
+            let mut formats = lock(&engine.formats);
+            match format {
+                Format::Video(_) => formats.0 = Some(format.clone()),
+                Format::Audio { .. } => formats.1 = Some(format.clone()),
+            }
+        }
+        for f in frames {
+            let (lane, data) = match format {
+                Format::Video(sets) => (&feed.video, annex_b(f, sets)),
+                Format::Audio { sample_rate, channels } => (&feed.audio, adts(&f.data, *sample_rate, *channels)),
+            };
+            let frame = Queued { data, pts: f.pts + shift, dts: f.dts + shift, duration: f.duration, sync: f.sync };
+            if let Err(e) = feed.push(lane, frame) {
+                engine.fail("sample", &e);
+            }
+        }
+    }
+
+    /// Decodes and shows a video frame at its time.
+    pub fn show(&self, frame: &Frame, format: &Format, shift: f64) {
+        self.push(&[frame], format, shift);
+    }
+
+    /// Plays audio frames at their time.
+    pub fn play(&self, frames: &[&Frame], format: &Format, shift: f64) {
+        self.push(frames, format, shift);
+    }
+
+    /// Drops what is queued.
+    pub fn flush(&self) {
+        let Ok(engine) = &self.engine else { return };
+        let _ = engine.player.Pause();
+        std::mem::take(&mut *lock(&engine.feed)).close();
+        engine.failed.store(false, Ordering::SeqCst);
+    }
+
+    /// The clock's time, in seconds.
+    pub fn clock(&self) -> f64 {
+        let Ok(engine) = &self.engine else { return 0.0 };
+        let base = *lock(&lock(&engine.feed).base);
+        #[allow(clippy::cast_precision_loss, reason = "a stream's clock, far below 2^52 ticks")]
+        let position = engine.session.Position().map_or(0.0, |p| p.Duration as f64 / 1e7);
+        base + position
+    }
+
+    pub fn rate(&self) -> f32 {
+        self.engine.as_ref().map_or(0.0, |e| f32::from_bits(e.rate.load(Ordering::Relaxed)))
+    }
+
+    /// Runs the clock at `rate`, from `at` seconds when given.
+    pub fn set_rate(&self, rate: f32, at: Option<f64>) {
+        if let Ok(engine) = &self.engine
+            && let Err(e) = engine.set_rate(rate, at)
+        {
+            engine.fail("rate", &e);
+        }
+    }
+
+    pub fn set_muted(&self, on: bool) {
+        if let Ok(engine) = &self.engine {
+            let _ = engine.player.SetIsMuted(on || std::env::var_os("SECOUSSE_MUTE").is_some());
+        }
+    }
+
+    /// From 0 to 1.
+    pub fn set_volume(&self, volume: f32) {
+        if let Ok(engine) = &self.engine {
+            let _ = engine.player.SetVolume(f64::from(volume));
+        }
+    }
+
+    /// The player failed: only a flush brings the picture back.
+    pub fn failed(&self) -> bool {
+        self.engine.as_ref().is_ok_and(|e| e.failed.load(Ordering::SeqCst))
+    }
+
+    /// Never: the player resumes by itself after a sleep.
+    #[allow(clippy::unused_self, reason = "the same interface on every system")]
+    pub fn needs_flush(&self) -> bool {
+        false
+    }
+
+    /// Why the player failed.
+    pub fn error(&self) -> Option<String> {
+        self.engine.as_ref().map_or_else(|e| Some(e.clone()), |e| lock(&e.error).clone())
+    }
+
+    /// How many pictures were shown so far.
+    pub fn shown(&self) -> Option<u32> {
+        self.engine.as_ref().ok().map(|e| e.screen.shown.load(Ordering::Relaxed))
+    }
+}
+
+/// The picture's place in the window. On the window's thread only.
+pub struct Host {
+    screen: Option<(Arc<Screen>, MediaPlayer)>,
+    /// The clip and opacity of what holds the view, then its own place.
+    visuals: Option<(IDCompositionVisual2, IDCompositionVisual2)>,
+}
+
+impl Host {
+    pub fn visual(&mut self, device: &IDCompositionDesktopDevice) -> Option<IDCompositionVisual2> {
+        let (screen, _) = self.screen.as_ref()?;
+        // SAFETY: plain calls on the window's composition device.
+        let visuals = unsafe {
+            let outer = device.CreateVisual().ok()?;
+            let inner = device.CreateVisual().ok()?;
+            inner.SetContent(&screen.swap).ok()?;
+            outer.AddVisual(&inner, true, None).ok()?;
+            (outer, inner)
+        };
+        let outer = visuals.0.clone();
+        self.visuals = Some(visuals);
+        Some(outer)
+    }
+
+    pub fn placed(&mut self, at: Option<&Placement>) {
+        let (Some((screen, player)), Some((outer, inner)), Some(at)) = (&self.screen, &self.visuals, at) else { return };
+        // SAFETY: plain calls on live visuals, on their thread.
+        unsafe {
+            let _ = inner.SetTransform2(&at.matrix);
+            let _ = outer.SetClip2(&at.clip);
+            if let Ok(v) = outer.cast::<IDCompositionVisual3>() {
+                let _ = v.SetOpacity2(at.alpha.clamp(0.0, 1.0));
+            }
+        }
+        let (w, h) = (at.size.0.max(0).unsigned_abs(), at.size.1.max(0).unsigned_abs());
+        let wanted = (u64::from(w) << 32) | u64::from(h);
+        if screen.wanted.swap(wanted, Ordering::Relaxed) != wanted {
+            // A paused picture follows the view's size too.
+            let _ = screen.draw(player);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(sync: bool, data: Vec<u8>) -> Frame {
+        Frame { video: true, sync, pts: 0.0, dts: 0.0, duration: 0.02, data }
+    }
+
+    #[test]
+    fn writes_start_codes_and_parameter_sets() {
+        let data = vec![0, 0, 0, 2, 9, 1, 0, 0, 0, 1, 7];
+        assert_eq!(annex_b(&frame(false, data.clone()), &[5]), [0, 0, 0, 1, 9, 1, 0, 0, 0, 1, 7]);
+        assert_eq!(annex_b(&frame(true, data), &[5])[..2], [5, 0]);
+        // A length past the end is dropped, not read.
+        assert_eq!(annex_b(&frame(false, vec![0, 0, 0, 9, 1]), &[]), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn writes_adts_headers() {
+        // 48 kHz stereo, a 10-byte frame.
+        let out = adts(&[0; 10], 48_000, 2);
+        assert_eq!(out[..7], [0xff, 0xf1, 0x4c, 0x80, 0x02, 0x3f, 0xfc]);
+        assert_eq!(out.len(), 17);
+    }
+
+    #[test]
+    fn fits_the_picture() {
+        let r = fit((1920, 1080), (1000, 1000));
+        assert_eq!((r.X, r.Y, r.Width, r.Height), (0.0, 218.0, 1000.0, 563.0));
+    }
+}
