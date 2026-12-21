@@ -174,6 +174,7 @@ fn live_view(
     slot: Option<crate::seekbar::Slot>,
     focus: Option<Rc<dyn Fn()>>,
 ) -> View {
+    let focus_layer = focus.clone();
     let rewind = slot.map(|slot| crate::seekbar::attach(ctx, slot, channel));
     // A grid of several goes fullscreen from its bar only.
     let fullscreen = move || fullscreen.filter(|_| !compact.get());
@@ -202,18 +203,6 @@ fn live_view(
         .prop("rewind", move || rewind.map_or(serde_json::Value::Null, |r| r.prop()))
         .on_native_event(move |e: &NativeEvent| {
             match &*e.name {
-                // The video's own view reports its clicks: NSH gives a hosted
-                // view its mouse events, past the views laid over it.
-                "press" => {
-                    if let Some(focus) = &focus {
-                        focus();
-                    }
-                    if e.data.get("clicks").and_then(serde_json::Value::as_i64) == Some(2)
-                        && let Some(full) = untracked(fullscreen)
-                    {
-                        full.update(|f| *f = !*f);
-                    }
-                }
                 "playing" => {
                     let playing = e.data.get("playing").and_then(serde_json::Value::as_bool).unwrap_or(false);
                     s.loading.set(!playing);
@@ -244,14 +233,28 @@ fn live_view(
         .on_mouse_move(move |_: &MouseEvent| idle.mark())
         .on_mouse_leave(move |_: &MouseEvent| idle.reset())
         .child(view().flex_1().child(player))
-        // Over the video: a double click toggles fullscreen.
-        .child(view().absolute().inset(px(0.0)).on_press(move |e: &PressEvent| {
-            if e.clicks == 2
-                && let Some(full) = untracked(fullscreen)
-            {
-                full.update(|f| *f = !*f);
-            }
-        }))
+        // Over the video: a click focuses a grid tile, a double click toggles
+        // fullscreen. This layer takes the press, so the tile around it never
+        // hears it: the focus is done here.
+        .child({
+            let focus = focus_layer;
+            view()
+                .absolute()
+                .inset(px(0.0))
+                .test_id(&format!("video-layer-{channel}"))
+                .on_press_down(move |_: &PressEvent| {
+                    if let Some(focus) = &focus {
+                        focus();
+                    }
+                })
+                .on_press(move |e: &PressEvent| {
+                    if e.clicks == 2
+                        && let Some(full) = untracked(fullscreen)
+                    {
+                        full.update(|f| *f = !*f);
+                    }
+                })
+        })
         // Dimmed with its text before the first frame; a stall after it shows
         // only the spinner, as `VideoPlayer.tsx`.
         .child(dynamic(move || {

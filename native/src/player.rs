@@ -19,7 +19,6 @@ use nsh_platform_macos::{
         msg_send,
         rc::{Allocated, Retained},
         runtime::{AnyClass, AnyObject},
-        ClassType, DefinedClass,
     },
     objc2_app_kit::NSView,
     objc2_foundation::{NSPoint, NSRect, NSSize},
@@ -373,36 +372,6 @@ struct SbufPlayer {
 
 pub const NAME: &str = "secousse.player";
 
-/// The video view's link to its component, for the clicks it reports.
-#[derive(Default)]
-struct ViewIvars {
-    context: std::cell::RefCell<Option<ComponentContext>>,
-}
-
-nsh_platform_macos::objc2::define_class!(
-    /// The video's view. NSH hands a hosted view its own mouse events, past
-    /// the NSH views around it, so it reports its clicks: the tile focuses
-    /// on any of them, and a double click toggles fullscreen.
-    // SAFETY: NSView may be subclassed; only `mouseDown:` is overridden, with
-    // its documented signature, and the ivars are only touched on the main
-    // thread, as the view is.
-    #[unsafe(super(NSView))]
-    #[thread_kind = nsh_platform_macos::objc2::MainThreadOnly]
-    #[name = "SecoussePlayerView"]
-    #[ivars = ViewIvars]
-    struct PlayerView;
-
-    impl PlayerView {
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &nsh_platform_macos::objc2_app_kit::NSEvent) {
-            let clicks = event.clickCount();
-            if let Some(context) = self.ivars().context.borrow().as_ref() {
-                context.emit("press", json!({ "clicks": clicks }));
-            }
-        }
-    }
-);
-
 unsafe extern "C" {
     static _dispatch_main_q: u8;
     fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: unsafe extern "C" fn(*mut c_void));
@@ -447,11 +416,8 @@ impl SbufPlayer {
             let _: () = msg_send![&*sync, addRenderer: &*video];
             let _: () = msg_send![&*sync, addRenderer: &*audio];
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(16.0, 9.0));
-            #[allow(clippy::expect_used, reason = "NSH makes components on the main thread")]
-            let mtm = nsh_platform_macos::objc2::MainThreadMarker::new().expect("a component is made on the main thread");
-            let view = mtm.alloc::<PlayerView>().set_ivars(ViewIvars { context: std::cell::RefCell::new(Some(context.clone())) });
-            let view: Retained<PlayerView> = msg_send![super(view), initWithFrame: frame];
-            let view: Retained<AnyObject> = Retained::into_super(Retained::into_super(Retained::into_super(view))).into();
+            let view: Allocated<AnyObject> = msg_send![class(c"NSView"), alloc];
+            let view: Retained<AnyObject> = msg_send![view, initWithFrame: frame];
             if let Ok(filter) = std::env::var("SECOUSSE_FILTER") {
                 let f = nsh_platform_macos::objc2_foundation::NSString::from_str(&filter);
                 let _: () = msg_send![&*layer, setMinificationFilter: &*f];
