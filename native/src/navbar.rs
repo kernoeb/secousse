@@ -13,7 +13,7 @@ use crate::style::{BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWI
 use crate::widgets::{Actions, avatar, channel_actions, icon, live_dot, lucide, play_hint, tip_fn};
 
 /// The macOS traffic lights sit in the bar: its content starts after them.
-pub const CONTROLS_INSET: f32 = 78.0;
+pub const CONTROLS_INSET: f32 = 86.0;
 pub const HEIGHT: f32 = 48.0;
 
 pub fn navbar(ctx: Ctx) -> View {
@@ -35,14 +35,16 @@ pub fn navbar(ctx: Ctx) -> View {
 }
 
 fn left(ctx: Ctx) -> View {
+    // 16 pt from the traffic lights to the logo, and from the logo to the
+    // first tab's text: the tab's own 12 pt padding plus this 4 pt gap.
     view()
         .flex_row()
         .items_center()
-        .gap(px(16.0))
+        .gap(px(4.0))
         .h_full()
         .child(
             view()
-                .size(px(32.0))
+                .size(px(30.0))
                 .rounded(px(6.0))
                 .items_center()
                 .justify_center()
@@ -54,7 +56,7 @@ fn left(ctx: Ctx) -> View {
                     ctx.select(None);
                     ctx.set_tab(Tab::Browse);
                 })
-                .child(crate::widgets::app_icon(32.0)),
+                .child(crate::widgets::app_icon(30.0)),
         )
         .child(tab(ctx, Tab::Following, "nav.following"))
         .child(tab(ctx, Tab::Browse, "nav.browse"))

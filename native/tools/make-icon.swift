@@ -4,7 +4,7 @@
 //
 // Writes icon-macos.png (the tile inset on a transparent canvas, as macOS
 // draws icons) and icon.png (the tile filling the canvas, for Linux and
-// Windows). Everything is laid out on a 1024 grid, so it stays sharp at 16 px.
+// Windows), and logo.png (the mark alone, for the top bar). Everything is laid out on a 1024 grid, so it stays sharp at 16 px.
 // The mark is a chat bubble with a play mark, shaking: a jolt, a "secousse".
 
 import CoreGraphics
@@ -121,6 +121,28 @@ func render(_ pixels: Int, inset: CGFloat, radius: CGFloat) -> CGImage {
     return context.makeImage()!
 }
 
+/// The mark alone on a transparent square, as wide as the square: the top bar
+/// draws it on its own dark ground, where a tile would read as a box.
+func renderLogo(_ pixels: Int) -> CGImage {
+    let context = CGContext(
+        data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    context.interpolationQuality = .high
+    // The mark spans x ±390 and y -260…+230 around the centre of the grid.
+    let span: CGFloat = 800
+    context.scaleBy(x: CGFloat(pixels) / span, y: CGFloat(pixels) / span)
+    context.translateBy(x: span / 2 - centre, y: span / 2 - centre + 15)
+    let mark = markA()
+    for p in mark.fill { paint(context, p) }
+    // Without a tile, the play mark is a real hole.
+    context.saveGState()
+    for p in mark.holes { context.addPath(p) }
+    context.setBlendMode(.clear)
+    context.fillPath()
+    context.restoreGState()
+    return context.makeImage()!
+}
+
 func write(_ image: CGImage, to url: URL) {
     guard let d = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
     else { fatalError("cannot write \(url.path)") }
@@ -132,4 +154,5 @@ let output = URL(filePath: outputDir)
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 write(render(1024, inset: 100, radius: 185), to: output.appending(path: "icon-macos.png"))
 write(render(1024, inset: 0, radius: 225), to: output.appending(path: "icon.png"))
+write(renderLogo(128), to: output.appending(path: "logo.png"))
 print("wrote \(output.path)")
