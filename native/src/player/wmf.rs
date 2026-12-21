@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use nsh_platform_windows::Placement;
-use windows::Foundation::{Rect, TimeSpan, TypedEventHandler};
+use windows::Foundation::{IReference, PropertyValue, Rect, TimeSpan, TypedEventHandler};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DSurface;
 use windows::Media::Core::{
     AudioStreamDescriptor, MediaSource, MediaStreamSample, MediaStreamSource, MediaStreamSourceSampleRequest, MediaStreamSourceSampleRequestDeferral,
@@ -44,9 +44,15 @@ fn span(seconds: f64) -> TimeSpan {
     TimeSpan { Duration: duration }
 }
 
-/// `SECOUSSE_WMF=live,realtime` turns these options on, to compare them.
+/// The player's options under test: `live,realtime,buffer=0.1`.
+pub static OPTIONS: Mutex<String> = Mutex::new(String::new());
+
 fn option(name: &str) -> bool {
-    std::env::var("SECOUSSE_WMF").unwrap_or_default().split(',').any(|o| o == name)
+    lock(&OPTIONS).split(',').any(|o| o == name)
+}
+
+fn value(name: &str) -> Option<f64> {
+    lock(&OPTIONS).split(',').find_map(|o| o.strip_prefix(name)?.strip_prefix('=')?.parse().ok())
 }
 
 /// Runs `f` where the last reference to a player may be dropped: anywhere here.
@@ -330,6 +336,13 @@ impl Engine {
             }
             Ok(())
         }))?;
+        let since = Arc::clone(&screen);
+        player.MediaOpened(&TypedEventHandler::<MediaPlayer, IInspectable>::new(move |_, _| {
+            if let Some(at) = *lock(&since.opened) {
+                log::info!("source open after {} ms", at.elapsed().as_millis());
+            }
+            Ok(())
+        }))?;
         let failed = Arc::new(AtomicBool::new(false));
         let error = Arc::new(Mutex::new(None));
         let (flag, text) = (Arc::clone(&failed), Arc::clone(&error));
@@ -359,7 +372,7 @@ impl Engine {
         *lock(&self.screen.opened) = Some(Instant::now());
         let video = VideoStreamDescriptor::Create(&VideoEncodingProperties::CreateH264()?)?;
         let source = match lock(&self.formats).1 {
-            Some(Format::Audio { sample_rate, channels }) => {
+            Some(Format::Audio { sample_rate, channels }) if !option("no-audio") => {
                 let audio = AudioEncodingProperties::CreateAacAdts(sample_rate, u32::from(channels), 160_000)?;
                 MediaStreamSource::CreateFromDescriptors(&video, &AudioStreamDescriptor::Create(&audio)?)?
             }
@@ -368,7 +381,12 @@ impl Engine {
         source.SetIsLive(option("live"))?;
         source.SetCanSeek(false)?;
         // We buffer ourselves: the player starts on what it is given.
-        source.SetBufferTime(span(0.0))?;
+        if !option("default-buffer") {
+            source.SetBufferTime(span(value("buffer").unwrap_or(0.0)))?;
+        }
+        if let Some(max) = value("max") {
+            source.SetMaxSupportedPlaybackRate(&PropertyValue::CreateDouble(max)?.cast::<IReference<f64>>()?)?;
+        }
         source.Starting(&TypedEventHandler::<MediaStreamSource, MediaStreamSourceStartingEventArgs>::new(|_, e| {
             e.ok()?.Request()?.SetActualStartPosition(span(0.0))
         }))?;
@@ -533,6 +551,14 @@ impl Output {
     /// Why the player failed.
     pub fn error(&self) -> Option<String> {
         self.engine.as_ref().map_or_else(|e| Some(e.clone()), |e| lock(&e.error).clone())
+    }
+
+    /// The view's size, as [`Host::placed`] sets it.
+    #[cfg(test)]
+    pub fn set_size(&self, w: u32, h: u32) {
+        if let Ok(e) = &self.engine {
+            e.screen.wanted.store((u64::from(w) << 32) | u64::from(h), Ordering::Relaxed);
+        }
     }
 
     /// How many pictures were shown so far.

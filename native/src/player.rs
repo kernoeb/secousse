@@ -1064,4 +1064,87 @@ mod tests {
         // The prefetch segment starts where the last one ended.
         assert_eq!(e[2].pdt.map(|p| p - e[1].pdt.unwrap()), Some(2000.0));
     }
+
+    /// Times the Windows player alone on a live's segments, one set of options
+    /// after the other: `cargo test --lib -- --ignored --nocapture player_options`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "plays a live"]
+    #[allow(clippy::print_stdout, reason = "its results")]
+    fn player_options() {
+        use super::{demux, get, out, parse_playlist};
+        use std::time::{Duration, Instant};
+
+        env_logger::Builder::new().filter_level(log::LevelFilter::Info).target(env_logger::Target::Stdout).init();
+        let logins = ["zackrawrr", "hasanabi", "jynxzi", "gotaga", "kaicenat", "stableronaldo", "lacy", "bratishkinoff"];
+        let load = |height: u32| {
+            logins.iter().find_map(|login| {
+                let v = crate::twitch::variants(login).ok()?.into_iter().find(|v| v.height == height)?;
+                let list = parse_playlist(&String::from_utf8(get(&v.url).ok()?.0).ok()?);
+                let init = list.iter().find_map(|e| e.map.clone()).and_then(|m| get(&m).ok()).map(|b| b.0);
+                let segments: Vec<_> = list.iter().take(6).filter_map(|e| get(&e.url).ok()).map(|b| demux::demux(&b.0, init.as_deref())).collect();
+                println!("{login} {}: {} segments", v.name, segments.len());
+                (segments.len() > 4).then_some(segments)
+            })
+        };
+        let (large, small) = (load(1080).unwrap(), load(360).unwrap());
+
+        // Seconds given at once, options.
+        let cases = [
+            (1.0, ""),
+            (2.0, ""),
+            (4.0, ""),
+            (8.0, ""),
+            (4.0, "small"),
+            (4.0, "no-audio"),
+            (4.0, "no-audio,small"),
+            (4.0, "default-buffer"),
+            (4.0, "buffer=0.1"),
+            (4.0, "max=2"),
+            (4.0, "max=2,realtime"),
+            (4.0, "max=2,live"),
+            (4.0, "max=2,realtime,live"),
+            (1.0, "max=2,realtime,live,no-audio"),
+        ];
+        for (given, options) in cases {
+            options.clone_into(&mut out::OPTIONS.lock().unwrap());
+            println!("=== {given} s given, {options}");
+            let segments = if options.contains("small") { &small } else { &large };
+            let video = segments.iter().find_map(|s| s.video.as_ref()).and_then(out::Format::video).unwrap();
+            let audio = segments.iter().find_map(|s| s.audio.as_ref()).and_then(out::Format::audio).unwrap();
+            let mut frames: Vec<_> = segments.iter().flat_map(|s| &s.frames).collect();
+            let first = frames.iter().filter(|f| f.video).map(|f| f.dts).fold(f64::MAX, f64::min);
+            frames.retain(|f| f.dts >= first);
+            frames.sort_by(|a, b| a.dts.total_cmp(&b.dts));
+            let (player, _host) = out::Output::new();
+            player.set_size(640, 360);
+            player.set_muted(true);
+            let begin = Instant::now();
+            let mut next = 0;
+            let mut feed = || {
+                while let Some(f) = frames.get(next).filter(|f| f.dts - first < given + begin.elapsed().as_secs_f64()) {
+                    if f.video { player.show(f, &video, -first) } else { player.play(&[f], &audio, -first) }
+                    next += 1;
+                }
+            };
+            feed();
+            player.set_rate(1.0, Some(0.0));
+            while player.clock() <= 0.0 && begin.elapsed() < Duration::from_secs(6) {
+                feed();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("clock moves after {} ms, {:?} pictures", begin.elapsed().as_millis(), player.shown());
+            for rate in [1.0_f32, 1.05, 1.5] {
+                player.set_rate(rate, None);
+                let (at, from, pictures) = (Instant::now(), player.clock(), player.shown().unwrap_or(0));
+                while at.elapsed() < Duration::from_millis(1500) {
+                    feed();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let real = (player.clock() - from) / at.elapsed().as_secs_f64();
+                println!("asked {rate}: runs at {real:.3}, {} pictures", player.shown().unwrap_or(0) - pictures);
+            }
+            println!("error {:?}", player.failed().then(|| player.error()));
+        }
+    }
 }
