@@ -1,17 +1,11 @@
-//! Prototype: one Twitch channel played by libmpv inside an NSH window,
-//! with its latency measured from the playlist's PROGRAM-DATE-TIME.
+//! Secousse on NSH: Twitch live streams in a native window, without a web view.
 
-#[cfg(target_os = "macos")]
-mod avplayer;
 mod chat;
 mod demux;
 mod mp4;
-mod mpv;
 #[cfg(target_os = "macos")]
 mod player;
-mod proxy;
-#[cfg(target_os = "macos")]
-mod sbuf;
+mod time;
 mod twitch;
 
 use std::rc::Rc;
@@ -38,13 +32,7 @@ fn ui_set(registry: &mut Registry) {
 
 #[cfg(target_os = "macos")]
 pub fn components(components: &nsh_platform_macos::Components) {
-    if std::env::var("SECOUSSE_VO").is_ok_and(|v| v == "avplayer") {
-        avplayer::register(components);
-    } else if std::env::var("SECOUSSE_VO").is_ok_and(|v| v == "sbuf") {
-        sbuf::register(components);
-    } else {
-        player::register(components);
-    }
+    player::register(components);
 }
 
 #[component]
@@ -58,8 +46,6 @@ pub fn App() -> impl IntoElement {
     let channel = signal(first);
     let status = signal(String::new());
     let stats = signal(String::from("waiting for the first frame…"));
-    let prefetch = signal(true);
-    let player = element_ref();
     let shown = signal(true);
 
     // Newest first, capped like Secousse's buffer.
@@ -118,27 +104,9 @@ pub fn App() -> impl IntoElement {
                     }
                 }),
         )
-        .child(
-            view()
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(4.0))
-                .bg(c(0x2f2f35))
-                .on_press(move || {
-                    let on = !prefetch.get();
-                    prefetch.set(on);
-                    player.command("prefetch", json!(on));
-                })
-                .child(
-                    text(move || format!("prefetch: {}", if prefetch.get() { "on" } else { "off" }))
-                        .text_size(px(12.0))
-                        .text_color(c(FG)),
-                ),
-        )
         .child(text(move || status.get()).text_size(px(12.0)).text_color(c(DIM)));
 
-    let video = native("secousse.player")
-        .element_ref(&player)
+    let video = native(player::NAME)
         .prop("channel", move || json!(channel.get()))
         .on_native_event(move |e: &NativeEvent| match &*e.name {
             "status" => status.set(e.data["text"].as_str().unwrap_or_default().to_owned()),
@@ -154,7 +122,7 @@ pub fn App() -> impl IntoElement {
         view().flex_1().child(video)
     } else {
         // Sound from the first tile only, as Secousse plays the focused one.
-        let tile = |ch: String| native("secousse.player").prop("channel", json!(ch)).prop("muted", json!(true)).flex_1();
+        let tile = |ch: String| native(player::NAME).prop("channel", json!(ch)).prop("muted", json!(true)).flex_1();
         let mut tiles = others.into_iter();
         let row1 = view().flex_1().flex_row().gap(px(2.0)).child(video).child(tile(tiles.next().unwrap_or_default()));
         let mut row2 = view().flex_1().flex_row().gap(px(2.0));
@@ -213,16 +181,12 @@ pub fn App() -> impl IntoElement {
 fn describe(s: &serde_json::Value) -> String {
     let num = |k: &str| s[k].as_f64();
     let str_ = |k: &str| s[k].as_str().unwrap_or("-").to_owned();
+    let secs = |k: &str| num(k).map_or("-".into(), |v| format!("{v:.2} s"));
     format!(
-        "latency {} · buffer {} · {}x{} @ {} fps · hwdec {} · dropped {}/{} · {} kbit/s",
-        num("latency").map_or("-".into(), |l| format!("{l:.2} s")),
-        num("cache").map_or("-".into(), |c| format!("{c:.2} s")),
-        str_("width"),
-        str_("height"),
-        s["fps"].as_str().and_then(|f| f.parse::<f64>().ok()).map_or("-".into(), |f| format!("{f:.0}")),
-        str_("hwdec"),
-        str_("dropped"),
-        str_("decoderDropped"),
-        s["bitrate"].as_str().and_then(|b| b.parse::<f64>().ok()).map_or("-".into(), |b| format!("{:.0}", b / 1000.0)),
+        "{} · behind live {} · buffer {} · stalls {}",
+        str_("quality"),
+        secs("behindEdge"),
+        secs("cache"),
+        num("stalls").map_or("-".into(), |v| format!("{v:.0}")),
     )
 }

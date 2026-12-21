@@ -6,12 +6,7 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<secousse_nsh::App>()),
         platform::AppOptions {
-            title: match std::env::var("SECOUSSE_VO").as_deref() {
-                Ok("sbuf") => "A · sample buffers (our demuxer)".to_owned(),
-                Ok("avplayer") => "B · AVPlayer (Apple)".to_owned(),
-                Ok("metal") => "mpv · Metal".to_owned(),
-                _ => "mpv · OpenGL".to_owned(),
-            },
+            title: "Secousse".to_owned(),
             size: (1280, 800),
             appearance: nsh_core::element::Appearance::Dark,
             ..Default::default()
@@ -20,4 +15,4 @@ fn main() -> impl std::process::Termination {
 }
 
 #[cfg(not(target_os = "macos"))]
-compile_error!("This prototype only has the macOS player.");
+compile_error!("The player only exists for macOS so far.");

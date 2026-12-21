@@ -4,7 +4,7 @@ version = "0.0.1"
 edition = "2024"
 publish = false
 license = "MIT"
-description = "Prototype: Twitch live playback in an NSH app through libmpv"
+description = "Secousse, a Twitch client, as a native NSH app"
 
 [workspace]
 
@@ -20,8 +20,6 @@ urlencoding = "2.1.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.10.1", default-features = false }
-# define_class! for the AVPlayer playlist delegate; the version NSH uses.
-objc2 = "0.6.5"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
