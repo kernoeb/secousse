@@ -1,0 +1,131 @@
+//! Twitch login: the browser signs in, and a server on localhost catches the
+//! token. The token lives in the keychain, never in a file, and is never logged.
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use crate::{APP_ID, twitch};
+
+const ACCOUNT: &str = "twitch";
+/// Registered as the redirect URI of Secousse's Twitch app.
+const REDIRECT: &str = "http://localhost:17563";
+const SCOPES: &[&str] = &[
+    "channel:edit:commercial", "channel:manage:broadcast", "channel:manage:moderators",
+    "channel:manage:raids", "channel:manage:vips", "channel:moderate", "chat:edit",
+    "chat:read", "moderator:manage:announcements", "moderator:manage:banned_users",
+    "moderator:manage:chat_messages", "moderator:manage:chat_settings", "moderator:read:chatters",
+    "moderator:read:followers", "user:manage:chat_color", "user:manage:whispers",
+    "user:read:chat", "user:read:email", "user:read:emotes", "user:read:follows", "user:write:chat",
+];
+
+pub fn stored_token() -> Option<String> {
+    let entry = keyring::Entry::new(APP_ID, ACCOUNT).ok()?;
+    match entry.get_password() {
+        Ok(t) if !t.is_empty() => Some(t),
+        Ok(_) | Err(keyring::Error::NoEntry) => None,
+        Err(e) => {
+            // Only the platform's error: never the stored bytes.
+            log::warn!("cannot read the login from the keychain: {}", short(&e));
+            None
+        }
+    }
+}
+
+pub fn store_token(token: Option<&str>) {
+    let Ok(entry) = keyring::Entry::new(APP_ID, ACCOUNT) else { return };
+    let done = match token {
+        Some(t) => entry.set_password(t),
+        None => match entry.delete_credential() {
+            Err(keyring::Error::NoEntry) => Ok(()),
+            other => other,
+        },
+    };
+    if let Err(e) = done {
+        log::warn!("cannot write the login to the keychain: {}", short(&e));
+    }
+}
+
+fn short(e: &keyring::Error) -> &'static str {
+    match e {
+        keyring::Error::PlatformFailure(_) => "platform failure",
+        keyring::Error::NoStorageAccess(_) => "no access",
+        _ => "unexpected item",
+    }
+}
+
+/// The page Twitch sends the browser to, to sign in.
+pub fn authorize_url() -> String {
+    format!(
+        "https://id.twitch.tv/oauth2/authorize?client_id={}&redirect_uri={REDIRECT}&response_type=token&scope={}",
+        twitch::CLIENT_ID,
+        SCOPES.join("+"),
+    )
+}
+
+/// Waits for the browser to come back with a token. The caller opens
+/// [`authorize_url`] once this listens.
+pub async fn catch_token() -> anyhow::Result<String> {
+    let listener = TcpListener::bind("127.0.0.1:17563").await?;
+    loop {
+        let (mut socket, _) = listener.accept().await?;
+        let mut buf = vec![0u8; 8192];
+        let n = socket.read(&mut buf).await.unwrap_or(0);
+        let request = String::from_utf8_lossy(buf.get(..n).unwrap_or_default()).into_owned();
+        // The token comes in the URL fragment, which browsers never send: the
+        // first page reads it in JavaScript and calls back with it.
+        if let Some(token) = callback_token(&request) {
+            respond(&mut socket, DONE_PAGE).await;
+            return Ok(token);
+        }
+        respond(&mut socket, CATCH_PAGE).await;
+    }
+}
+
+fn callback_token(request: &str) -> Option<String> {
+    let line = request.lines().next()?;
+    let path = line.split(' ').nth(1)?;
+    let token = path.strip_prefix("/callback?token=")?;
+    let token = token.split('&').next()?;
+    (token.len() > 10 && token.chars().all(|c| c.is_ascii_alphanumeric())).then(|| token.to_owned())
+}
+
+async fn respond(socket: &mut tokio::net::TcpStream, html: &str) {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+        html.len()
+    );
+    let _ = socket.write_all(response.as_bytes()).await;
+}
+
+const DONE_PAGE: &str = concat!(
+    "<!DOCTYPE html><html><head><title>Secousse - Login Success</title><style>",
+    "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0e0e10;color:#efeff1;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;flex-direction:column}.ok{color:#00c853;font-size:24px;margin-bottom:10px}",
+    "</style></head><body><div class=\"ok\">Login successful!</div><div>You can close this tab and return to Secousse.</div></body></html>"
+);
+
+const CATCH_PAGE: &str = concat!(
+    "<!DOCTYPE html><html><head><title>Secousse - Login</title><style>",
+    "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0e0e10;color:#efeff1;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;flex-direction:column}.err{color:#ff4444}",
+    "</style></head><body><div id=\"s\">Processing login...</div><script>",
+    "const t=new URLSearchParams(location.hash.substring(1)).get('access_token');",
+    "const s=document.getElementById('s');",
+    "if(t){fetch('/callback?token='+encodeURIComponent(t)).then(()=>{s.textContent='Login successful! You can close this tab and return to Secousse.'}).catch(()=>{s.className='err';s.textContent='Failed to save token'})}",
+    "else{s.className='err';s.textContent='No token received. Please try again.'}",
+    "</script></body></html>"
+);
+
+#[cfg(test)]
+mod tests {
+    use super::callback_token;
+
+    #[test]
+    fn reads_the_token_from_the_callback_only() {
+        assert_eq!(
+            callback_token("GET /callback?token=abcdefghij0123 HTTP/1.1\r\nHost: x\r\n"),
+            Some("abcdefghij0123".to_owned())
+        );
+        assert_eq!(callback_token("GET / HTTP/1.1\r\n"), None);
+        assert_eq!(callback_token("GET /callback?token=short HTTP/1.1\r\n"), None);
+        assert_eq!(callback_token("GET /callback?token=abc%0D%0Adefghijk HTTP/1.1\r\n"), None);
+    }
+}

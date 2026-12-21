@@ -1,0 +1,112 @@
+//! The page with no channel playing: the top live streams as cards.
+
+use nsh_core::prelude::*;
+use secousse_core::model::Channel;
+
+use crate::state::Ctx;
+use crate::i18n::{t, viewers};
+use crate::style::{BASE, ELEVATED, FG, LIVE, MUTED, SURFACE, SURFACE_ALT, TWITCH, WHITE, c, ca, label, tl};
+use crate::widgets::{avatar, tip};
+
+/// Cards get narrower down to this, then a column goes: 4 columns at the
+/// default window size, as the Tauri app's breakpoints give.
+const MIN_CARD_W: f32 = 180.0;
+const GAP: f32 = 16.0;
+const MAX_COLUMNS: f32 = 4.0;
+
+pub fn browse(ctx: Ctx) -> Scroll {
+    let width = signal(0.0_f32);
+    let card_w = move || {
+        let w = width.get();
+        let cols = ((w + GAP) / (MIN_CARD_W + GAP)).floor().clamp(1.0, MAX_COLUMNS);
+        ((w - GAP * (cols - 1.0)) / cols).floor().max(MIN_CARD_W)
+    };
+    let body = dynamic(move || {
+        if ctx.top_loading.get() {
+            return view().h(px(256.0)).items_center().justify_center().child(tl("browse.loading", 14.0, MUTED));
+        }
+        let list = ctx.top.get();
+        if list.is_empty() {
+            return view()
+                .h(px(256.0))
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0))
+                .child(tl("browse.empty", 14.0, MUTED))
+                .child(tl("browse.retry", 14.0, TWITCH).cursor(Cursor::Pointer).on_press(move || ctx.load_top(false)));
+        }
+        let w = card_w();
+        view().flex_row().flex_wrap().gap(px(GAP)).children(list.into_iter().map(move |s| card(ctx, s, w)))
+    });
+    scroll().flex_1().bg(c(BASE)).child(
+        view()
+            .p(px(24.0))
+            .child(
+                text(move || t(if ctx.me.with(Option::is_some) { "browse.liveChannels" } else { "browse.topLive" }))
+                    .text_size(px(24.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(FG))
+                    .mb(px(24.0)),
+            )
+            .child(view().on_layout(move |b: &Bounds<Points>| {
+                if (width.get_untracked() - b.size.width.0).abs() > 0.5 {
+                    width.set(b.size.width.0);
+                }
+            }).child(body)),
+    )
+}
+
+fn card(ctx: Ctx, ch: Channel, card_w: f32) -> View {
+    let s = ch.stream.clone().unwrap_or_default();
+    let login = ch.login.clone();
+    let hint = t(if ctx.can_add() { "hint.playOrAdd" } else { "hint.playOrPopout" });
+    let thumb_h = card_w * 9.0 / 16.0;
+    view()
+        .w(px(card_w))
+        .rounded(px(8.0))
+        .overflow_hidden()
+        .bg(c(SURFACE))
+        .hover(|st| st.bg(c(SURFACE_ALT)))
+        .cursor(Cursor::Pointer)
+        .tooltip(tip(hint))
+        .on_press(move |e: &PressEvent| {
+            if e.modifiers.shift {
+                ctx.add_to_grid(&login);
+            } else {
+                ctx.select(Some(&login));
+            }
+        })
+        .child(
+            view()
+                .w(px(card_w))
+                .h(px(thumb_h))
+                .bg(c(BASE))
+                .child((!s.preview.is_empty()).then(|| image(s.preview.clone()).w(px(card_w)).h(px(thumb_h))))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .bottom(px(8.0))
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(view().px(px(6.0)).py(px(2.0)).rounded(px(4.0)).bg(c(LIVE)).child(tl("player.live", 12.0, WHITE).font_weight(FontWeight::BOLD)))
+                        .child(view().px(px(6.0)).py(px(2.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(label(viewers(s.viewers), 12.0, WHITE))),
+                ),
+        )
+        .child(
+            view()
+                .p(px(12.0))
+                .flex_row()
+                .gap(px(12.0))
+                .child(avatar(ch.avatar.clone(), 40.0).bg(c(ELEVATED)))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(label(s.title.clone(), 14.0, FG).font_weight(FontWeight::SEMIBOLD).truncate())
+                        .child(label(ch.display_name.clone(), 14.0, MUTED).truncate())
+                        .child(label(if s.game.is_empty() { t("channel.streaming") } else { s.game.clone() }, 12.0, MUTED).truncate()),
+                ),
+        )
+}

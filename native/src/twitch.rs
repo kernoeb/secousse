@@ -34,7 +34,7 @@ pub fn variants(login: &str) -> Result<Vec<Variant>, Error> {
     let res: serde_json::Value = ureq::post(GQL_URL)
         .header("Client-Id", GQL_CLIENT_ID)
         // Without one, every load counts as a new viewer and gets a pre-roll ad.
-        .header("X-Device-Id", device_id())
+        .header("X-Device-Id", secousse_core::device_id())
         .header("Origin", "https://www.twitch.tv")
         .header("Referer", "https://www.twitch.tv/")
         .send_json(&payload)?
@@ -76,34 +76,6 @@ pub fn variants(login: &str) -> Result<Vec<Variant>, Error> {
         return Err(format!("{login} is offline or has no video variant").into());
     }
     Ok(out)
-}
-
-/// Kept across runs, as Secousse keeps its own in its store.
-fn device_id() -> &'static str {
-    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    ID.get_or_init(|| {
-        // SECOUSSE_FRESH_DEVICE: a new device each run, to get a pre-roll ad.
-        if std::env::var_os("SECOUSSE_FRESH_DEVICE").is_some() {
-            let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-            return format!("{:032x}", t.as_nanos());
-        }
-        let file = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default()
-            .join("Library/Application Support/com.kernoeb.secousse.nsh/device_id");
-        if let Ok(id) = std::fs::read_to_string(&file)
-            && id.trim().len() == 32
-        {
-            return id.trim().to_owned();
-        }
-        let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        let id = format!("{:016x}{:016x}", t.as_nanos() as u64, u64::from(std::process::id()).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&file, &id);
-        id
-    })
 }
 
 fn attr(attrs: &str, key: &str) -> Option<String> {

@@ -1,229 +1,506 @@
-//! Anonymous Twitch IRC over WebSocket, as Secousse's `chat.rs`, plus the
-//! 7TV emotes (global and the channel's) Secousse's chat shows.
+//! The chat of the focused channel, on the right.
+//!
+//! One loop takes every chat event from `core` and files it by channel, so a
+//! pop-out and the main window can show the same channel from one connection.
 
-use std::collections::HashMap;
-use std::net::TcpStream;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
 
-use tokio::sync::mpsc::UnboundedSender;
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Message, WebSocket};
+use nsh_core::element::input;
+use nsh_core::prelude::*;
+use nsh_icon_lucide::Lucide;
+use secousse_core::{ChatEvent, ChatMessage};
 
-/// Emotes are drawn at this height, in points.
-pub const EMOTE_HEIGHT: f32 = 24.0;
+use crate::state::Ctx;
+use crate::i18n::t;
+use crate::style::{BORDER, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, tl};
+use crate::widgets::{lucide, tip};
+
+/// As the Tauri app: older lines are dropped.
+const MAX_LINES: usize = 300;
+pub const EMOTE_HEIGHT: f32 = 28.0;
+const WIDTH: f32 = 340.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
     Text(String),
-    Emote { url: String, width: f32 },
+    Emote { name: String, url: String },
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChatMessage {
-    pub id: u64,
+#[derive(Debug, PartialEq)]
+pub struct Line {
+    /// Unique in the list: Twitch's id, or a counter for lines without one.
+    pub key: u64,
+    pub id: String,
     pub name: String,
+    pub login: String,
     pub color: u32,
     pub parts: Vec<Part>,
+    pub system: bool,
+    pub deleted: bool,
 }
 
-type Emotes = Arc<RwLock<HashMap<String, (String, f32)>>>;
-
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Reads `channel`'s chat on its own thread until `generation` moves on.
-pub fn start(channel: String, generation: Arc<AtomicU64>, mine: u64, tx: UnboundedSender<ChatMessage>) {
-    std::thread::Builder::new()
-        .name(format!("chat-{channel}"))
-        .spawn(move || {
-            let emotes: Emotes = Arc::default();
-            {
-                let emotes = emotes.clone();
-                std::thread::spawn(move || load_7tv(&emotes, "https://7tv.io/v3/emote-sets/global", false));
-            }
-            if let Err(e) = run(&channel, &generation, mine, &tx, &emotes) {
-                log::warn!("chat {channel}: {e}");
-            }
-        })
-        .expect("spawn the chat thread");
+/// Emote names to URLs: the global sets, and each channel's, by channel id.
+#[derive(Clone, Copy)]
+pub struct Emotes {
+    global: Signal<Rc<HashMap<String, String>>>,
+    channels: Signal<HashMap<String, Rc<HashMap<String, String>>>>,
 }
 
-fn run(
-    channel: &str,
-    generation: &AtomicU64,
-    mine: u64,
-    tx: &UnboundedSender<ChatMessage>,
-    emotes: &Emotes,
-) -> Result<(), crate::twitch::Error> {
-    let (mut ws, _) = tungstenite::connect("wss://irc-ws.chat.twitch.tv:443")?;
-    if let MaybeTlsStream::Rustls(s) = ws.get_ref() {
-        // Wake up now and then to notice a channel change.
-        s.sock.set_read_timeout(Some(Duration::from_secs(1)))?;
-    }
-    for line in [
-        "CAP REQ :twitch.tv/tags twitch.tv/commands".to_owned(),
-        "NICK justinfan58213".to_owned(),
-        format!("JOIN #{channel}"),
-    ] {
-        ws.send(Message::text(line))?;
-    }
-    let mut room_loaded = false;
-    while generation.load(Ordering::SeqCst) == mine {
-        let frame = match ws.read() {
-            Ok(frame) => frame,
-            Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
-            {
-                continue;
-            }
-            Err(e) => return Err(e.into()),
+#[derive(Clone, Copy)]
+pub struct Hub {
+    pub lines: Signal<HashMap<String, VecDeque<Rc<Line>>>>,
+    pub connected: Signal<HashMap<String, bool>>,
+    pub emotes: Emotes,
+}
+
+/// Where `core` sends every channel's chat events: one loop of the UI reads them.
+static EVENTS: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ChatEvent>> = std::sync::OnceLock::new();
+
+static KEYS: AtomicU64 = AtomicU64::new(1);
+
+fn next_key() -> u64 {
+    KEYS.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Hub {
+    pub fn new(ctx: Ctx) -> Hub {
+        let hub = Hub {
+            lines: signal(HashMap::new()),
+            connected: signal(HashMap::new()),
+            emotes: Emotes { global: signal(Rc::default()), channels: signal(HashMap::new()) },
         };
-        let Message::Text(text) = frame else { continue };
-        for line in text.lines() {
-            if line.starts_with("PING") {
-                ws.send(Message::text(line.replacen("PING", "PONG", 1)))?;
-                continue;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _ = EVENTS.set(tx);
+        spawn(async move {
+            while let Some(first) = rx.recv().await {
+                let mut batch = vec![first];
+                while let Ok(e) = rx.try_recv() {
+                    batch.push(e);
+                }
+                hub.take(ctx, batch);
             }
-            let Some((tags, command, body)) = split(line) else { continue };
-            if !room_loaded && let Some(room) = tags.get("room-id") {
-                room_loaded = true;
-                let emotes = emotes.clone();
-                let url = format!("https://7tv.io/v3/users/twitch/{room}");
-                std::thread::spawn(move || load_7tv(&emotes, &url, true));
+        });
+        spawn(async move {
+            if let Ok(list) = secousse_core::spawn(secousse_core::emotes::fetch_global_emotes()).await {
+                hub.emotes.global.set(Rc::new(list.into_iter().map(|e| (e.name, e.url)).collect()));
             }
-            if command == "PRIVMSG" && tx.send(message(&tags, body, emotes)).is_err() {
-                return Ok(());
+        });
+        hub
+    }
+
+    fn take(self, ctx: Ctx, batch: Vec<ChatEvent>) {
+        batch_updates(|| {
+            for e in batch {
+                match e {
+                    ChatEvent::Message(m) => {
+                        let line = Rc::new(self.line(ctx, &m));
+                        self.lines.update(|all| {
+                            let v = all.entry(m.channel.clone()).or_default();
+                            v.push_front(line);
+                            v.truncate(MAX_LINES);
+                        });
+                    }
+                    ChatEvent::Notice(n) => {
+                        let line = Rc::new(Line {
+                            key: next_key(),
+                            id: String::new(),
+                            name: String::new(),
+                            login: String::new(),
+                            color: MUTED,
+                            parts: vec![Part::Text(n.message)],
+                            system: true,
+                            deleted: false,
+                        });
+                        self.lines.update(|all| all.entry(n.channel).or_default().push_front(line));
+                    }
+                    ChatEvent::Clear(cl) => {
+                        self.lines.update(|all| {
+                            let Some(v) = all.get_mut(&cl.channel) else { return };
+                            for l in v.iter_mut() {
+                                let hit = match (&cl.target_msg_id, &cl.target_login) {
+                                    (Some(id), _) => &l.id == id,
+                                    (None, Some(login)) => &l.login == login,
+                                    (None, None) => !l.system,
+                                };
+                                if hit && !l.deleted {
+                                    let mut d = Line { key: l.key, id: l.id.clone(), name: l.name.clone(), login: l.login.clone(), color: l.color, parts: l.parts.clone(), system: l.system, deleted: true };
+                                    d.key = l.key;
+                                    *l = Rc::new(d);
+                                }
+                            }
+                        });
+                    }
+                    ChatEvent::Disconnected(ch) => {
+                        self.connected.update(|m| {
+                            m.insert(ch.clone(), false);
+                        });
+                        // As the Tauri app: try again after 2 seconds.
+                        set_timeout(std::time::Duration::from_secs(2), move || self.join(&ch, "main"));
+                    }
+                }
             }
+        });
+    }
+
+    fn line(self, ctx: Ctx, m: &ChatMessage) -> Line {
+        let channel_id = ctx.info.with_untracked(|i| i.get(&m.channel).map(|c| c.id.clone())).unwrap_or_default();
+        let global = self.emotes.global.get_untracked();
+        let local = self.emotes.channels.with_untracked(|c| c.get(&channel_id).cloned()).unwrap_or_default();
+        Line {
+            key: next_key(),
+            id: m.id.clone(),
+            name: m.user.clone(),
+            login: m.login.clone(),
+            color: m.color.as_deref().and_then(parse_hex).unwrap_or_else(|| name_color(&m.login)),
+            parts: parts(&m.message, &m.emotes, &global, &local),
+            system: false,
+            deleted: false,
         }
     }
-    close(ws);
-    Ok(())
-}
 
-fn close(mut ws: WebSocket<MaybeTlsStream<TcpStream>>) {
-    let _ = ws.close(None);
-}
+    pub fn join(self, channel: &str, subscriber: &str) {
+        let Some(tx) = EVENTS.get().cloned() else { return };
+        let (ch, sub) = (channel.to_owned(), subscriber.to_owned());
+        let connected = self.connected;
+        spawn(async move {
+            let c = ch.clone();
+            let res = secousse_core::spawn(async move { secousse_core::join_chat(&c, &sub, tx).await }).await;
+            let ok = matches!(res, Ok(Ok(())));
+            if !ok {
+                log::warn!("chat: cannot join #{ch}");
+            }
+            connected.update(|m| {
+                m.insert(ch, ok);
+            });
+        });
+    }
 
-/// `@tags :prefix COMMAND #channel :body` → (tags, command, body).
-fn split(line: &str) -> Option<(HashMap<&str, &str>, &str, &str)> {
-    let (tags, rest) = match line.strip_prefix('@') {
-        Some(l) => l.split_once(' ')?,
-        None => ("", line),
-    };
-    let rest = rest.strip_prefix(':').map_or(rest, |r| r.split_once(' ').map_or("", |(_, r)| r));
-    let (command, rest) = rest.split_once(' ').unwrap_or((rest, ""));
-    let body = rest.split_once(" :").map_or("", |(_, b)| b);
-    let tags = tags.split(';').filter_map(|kv| kv.split_once('=')).collect();
-    Some((tags, command, body))
-}
+    pub fn leave(self, channel: &str, subscriber: &str) {
+        let (ch, sub) = (channel.to_owned(), subscriber.to_owned());
+        secousse_core::spawn(async move { secousse_core::leave_chat(&ch, &sub).await });
+    }
 
-fn message(tags: &HashMap<&str, &str>, body: &str, emotes: &Emotes) -> ChatMessage {
-    let name = tags.get("display-name").filter(|n| !n.is_empty()).unwrap_or(&"?").to_string();
-    let color = tags
-        .get("color")
-        .and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok())
-        .unwrap_or(0x9147ff);
-    // Twitch emotes: `id:start-end,start-end/id:...`, in characters, inclusive.
-    let mut ranges: Vec<(usize, usize, &str)> = tags
-        .get("emotes")
-        .into_iter()
-        .flat_map(|e| e.split('/'))
-        .filter_map(|e| e.split_once(':'))
-        .flat_map(|(id, spans)| {
-            spans.split(',').filter_map(move |s| {
-                let (a, b) = s.split_once('-')?;
-                Some((a.parse().ok()?, b.parse().ok()?, id))
+    /// Loads a channel's 7TV, BTTV and FFZ emotes once.
+    pub fn load_emotes(self, channel_id: &str) {
+        if channel_id.is_empty() || self.emotes.channels.with_untracked(|c| c.contains_key(channel_id)) {
+            return;
+        }
+        let id = channel_id.to_owned();
+        self.emotes.channels.update(|c| {
+            c.insert(id.clone(), Rc::default());
+        });
+        let channels = self.emotes.channels;
+        spawn(async move {
+            let i = id.clone();
+            let res = secousse_core::spawn(async move {
+                let (a, b, f) = tokio::join!(
+                    secousse_core::emotes::fetch_7tv_emotes(&i),
+                    secousse_core::emotes::fetch_bttv_emotes(&i),
+                    secousse_core::emotes::fetch_ffz_emotes(&i),
+                );
+                a.into_iter().chain(b).chain(f).map(|e| (e.name, e.url)).collect::<HashMap<_, _>>()
             })
-        })
-        .collect();
-    ranges.sort_unstable();
-    let chars: Vec<char> = body.chars().collect();
-    let mut parts = Vec::new();
-    let mut at = 0;
-    let known = emotes.read().unwrap_or_else(|e| e.into_inner());
-    let push_text = |parts: &mut Vec<Part>, s: &[char]| {
-        let s: String = s.iter().collect();
-        // 7TV emotes are whole words.
-        let mut buf = String::new();
-        for word in s.split_inclusive(' ') {
-            let bare = word.trim_end();
-            if let Some((url, width)) = known.get(bare) {
-                if !buf.is_empty() {
-                    parts.push(Part::Text(std::mem::take(&mut buf)));
-                }
-                parts.push(Part::Emote { url: url.clone(), width: *width });
-                if word.len() > bare.len() {
-                    buf.push(' ');
-                }
-            } else {
-                buf.push_str(word);
+            .await;
+            if let Ok(map) = res {
+                channels.update(|c| {
+                    c.insert(id, Rc::new(map));
+                });
+            }
+        });
+    }
+}
+
+fn batch_updates(f: impl FnOnce()) {
+    batch(f);
+}
+
+/// Splits a message into text and emotes. Twitch's own come as code point
+/// ranges; the others are words matched by name.
+pub fn parts(
+    message: &str,
+    ranges: &[secousse_core::EmoteRange],
+    global: &HashMap<String, String>,
+    local: &HashMap<String, String>,
+) -> Vec<Part> {
+    let chars: Vec<char> = message.chars().collect();
+    let mut twitch: Vec<(usize, usize, &str)> = ranges.iter().map(|r| (r.start, r.end, r.id.as_str())).collect();
+    twitch.sort_unstable();
+    let mut out: Vec<Part> = Vec::new();
+    let mut words = String::new();
+    let flush_words = |words: &mut String, out: &mut Vec<Part>| {
+        if words.is_empty() {
+            return;
+        }
+        for (i, w) in words.split(' ').enumerate() {
+            if i > 0 {
+                push_text(out, " ");
+            }
+            match local.get(w).or_else(|| global.get(w)) {
+                Some(url) => out.push(Part::Emote { name: w.to_owned(), url: url.clone() }),
+                None => push_text(out, w),
             }
         }
-        if !buf.is_empty() {
-            parts.push(Part::Text(buf));
-        }
+        words.clear();
     };
-    for (start, end, id) in ranges {
-        if start < at || end >= chars.len() {
+    let mut at = 0;
+    for (start, end, id) in twitch {
+        if start < at || end >= chars.len() || start > end {
             continue;
         }
-        push_text(&mut parts, &chars[at..start]);
-        parts.push(Part::Emote {
-            url: format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/1.0"),
-            width: EMOTE_HEIGHT,
-        });
+        words.extend(chars.get(at..start).unwrap_or_default());
+        flush_words(&mut words, &mut out);
+        let name: String = chars.get(start..=end).unwrap_or_default().iter().collect();
+        out.push(Part::Emote { name, url: format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0") });
         at = end + 1;
     }
-    push_text(&mut parts, &chars[at.min(chars.len())..]);
-    ChatMessage { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), name, color, parts }
+    words.extend(chars.get(at..).unwrap_or_default());
+    flush_words(&mut words, &mut out);
+    out
 }
 
-fn load_7tv(emotes: &Emotes, url: &str, channel: bool) {
-    let res: Result<serde_json::Value, _> = ureq::get(url).call().and_then(|mut r| r.body_mut().read_json());
-    let Ok(json) = res else {
-        log::warn!("7TV {url}: {:?}", res.err());
-        return;
-    };
-    let list = if channel { &json["emote_set"]["emotes"] } else { &json["emotes"] };
-    let mut found = HashMap::new();
-    for e in list.as_array().into_iter().flatten() {
-        let (Some(name), Some(host)) = (e["name"].as_str(), e["data"]["host"]["url"].as_str()) else {
-            continue;
-        };
-        let file = e["data"]["host"]["files"]
-            .as_array()
-            .and_then(|f| f.iter().find(|f| f["name"] == "1x.webp"));
-        let (w, h) = file.map_or((32.0, 32.0), |f| {
-            (f["width"].as_f64().unwrap_or(32.0), f["height"].as_f64().unwrap_or(32.0))
-        });
-        found.insert(name.to_owned(), (format!("https:{host}/1x.webp"), (w / h.max(1.0)) as f32 * EMOTE_HEIGHT));
+fn push_text(out: &mut Vec<Part>, s: &str) {
+    if let Some(Part::Text(t)) = out.last_mut() {
+        t.push_str(s);
+    } else {
+        out.push(Part::Text(s.to_owned()));
     }
-    log::info!("7TV: {} emotes from {url}", found.len());
-    emotes.write().unwrap_or_else(|e| e.into_inner()).extend(found);
+}
+
+fn parse_hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.strip_prefix('#')?, 16).ok()
+}
+
+/// Twitch's colours for users who never picked one, chosen by name.
+fn name_color(login: &str) -> u32 {
+    const DEFAULTS: [u32; 15] = [
+        0xff_00_00, 0x00_00_ff, 0x00_80_00, 0xb2_22_22, 0xff_7f_50, 0x9a_cd_32, 0xff_45_00, 0x2e_8b_57,
+        0xda_a5_20, 0xd2_69_1e, 0x5f_9e_a0, 0x1e_90_ff, 0xff_69_b4, 0x8a_2b_e2, 0x00_ff_7f,
+    ];
+    let sum: usize = login.bytes().map(usize::from).sum();
+    DEFAULTS.get(sum % DEFAULTS.len()).copied().unwrap_or(TWITCH)
+}
+
+/// The chat column, or the thin bar that opens it.
+pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
+    let open = move || ctx.prefs.with(|p| p.chat_open);
+    // The focused channel's chat: join the new one, leave the old one.
+    let joined: Rc<std::cell::RefCell<Option<String>>> = Rc::default();
+    effect(move || {
+        let now = ctx.focused();
+        let mut joined = joined.borrow_mut();
+        if now == *joined {
+            return;
+        }
+        if let Some(old) = joined.take() {
+            hub.leave(&old, "main");
+        }
+        if let Some(ch) = &now {
+            hub.join(ch, "main");
+        }
+        *joined = now;
+    });
+    // Its emotes, once its id is known.
+    effect(move || {
+        let id = ctx.focused().and_then(|ch| ctx.info.with(|i| i.get(&ch).map(|c| c.id.clone())));
+        if let Some(id) = id {
+            untracked(|| hub.load_emotes(&id));
+        }
+    });
+    dynamic(move || {
+        if !open() {
+            return closed(ctx).into_element();
+        }
+        view()
+            .w(px(WIDTH))
+            .flex_none()
+            .bg(c(SURFACE))
+            .border_l_1()
+            .border_color(c(BORDER))
+            .child(header(ctx))
+            .child(messages(ctx, hub))
+            .child(composer(ctx, hub))
+            .into_element()
+    })
+    .into_element()
+}
+
+fn closed(ctx: Ctx) -> View {
+    view()
+        .w(px(40.0))
+        .flex_none()
+        .items_center()
+        .pt(px(12.0))
+        .bg(c(SURFACE))
+        .border_l_1()
+        .border_color(c(BORDER))
+        .child(
+            view()
+                .p(px(4.0))
+                .rounded(px(6.0))
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.bg(c(HOVER)))
+                .tooltip(tip(t("chat.open")))
+                .on_press(move || ctx.prefs.update(|p| p.chat_open = true))
+                .child(lucide(Lucide::PanelRight, 16.0, FG)),
+        )
+}
+
+fn header(ctx: Ctx) -> View {
+    view()
+        .h(px(50.0))
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(12.0))
+        .border_b_1()
+        .border_color(c(BORDER))
+        .child(
+            view()
+                .p(px(4.0))
+                .rounded(px(6.0))
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.bg(c(HOVER)))
+                .tooltip(tip(t("chat.close")))
+                .on_press(move || ctx.prefs.update(|p| p.chat_open = false))
+                .child(lucide(Lucide::PanelRight, 16.0, FG)),
+        )
+        .child(text(move || t("chat.title").to_uppercase()).text_size(px(12.0)).text_color(c(MUTED)).font_weight(FontWeight::BOLD))
+        .child(view().w(px(24.0)))
+}
+
+fn messages(ctx: Ctx, hub: Hub) -> AnyElement {
+    let rows = move || ctx.focused().map(|ch| hub.lines.with(|m| m.get(&ch).map(VecDeque::len).unwrap_or(0))).unwrap_or(0);
+    let get = move |i: usize| ctx.focused().and_then(|ch| hub.lines.with(|m| m.get(&ch).and_then(|v| v.get(i).cloned())));
+    list(rows, move |at| {
+        view().px(px(12.0)).py(px(3.0)).child(dynamic(move || match get(at.index()) {
+            Some(l) => line_view(&l),
+            None => text(""),
+        }))
+    })
+    .inverted()
+    .keys(move || {
+        ctx.focused()
+            .map(|ch| hub.lines.with(|m| m.get(&ch).map(|v| v.iter().map(|l| l.key).collect::<Vec<_>>()).unwrap_or_default()))
+            .unwrap_or_default()
+    })
+    .estimated_item_size(px(28.0))
+    .flex_1()
+    .into_element()
+}
+
+fn line_view(l: &Line) -> Text {
+    let base = text("").text_size(px(13.0)).line_height(px(22.0)).text_color(c(if l.deleted || l.system { MUTED } else { FG }));
+    if l.system {
+        return base.italic().child(parts_text(&l.parts));
+    }
+    let mut t = base
+        .child(text(l.name.clone()).text_color(c(l.color)).font_weight(FontWeight::BOLD))
+        .child(": ");
+    if l.deleted {
+        return t.child(text(crate::i18n::t("chat.deletedMessage")).italic());
+    }
+    for p in &l.parts {
+        t = match p {
+            Part::Text(s) => t.child(s.clone()),
+            Part::Emote { url, .. } => t.child(image(url.clone()).h(px(EMOTE_HEIGHT)).align_middle()),
+        };
+    }
+    t
+}
+
+fn parts_text(parts: &[Part]) -> String {
+    parts
+        .iter()
+        .map(|p| match p {
+            Part::Text(s) => s.as_str(),
+            Part::Emote { name, .. } => name.as_str(),
+        })
+        .collect()
+}
+
+fn composer(ctx: Ctx, _hub: Hub) -> View {
+    let draft = signal(String::new());
+    let logged_in = move || ctx.me.with(Option::is_some);
+    let send = move || {
+        let text = draft.get_untracked();
+        let Some(ch) = ctx.focused() else { return };
+        if text.trim().is_empty() || !logged_in() {
+            return;
+        }
+        draft.set(String::new());
+        secousse_core::spawn(async move {
+            if let Err(e) = secousse_core::send_chat(&ch, &text, None).await {
+                log::warn!("chat: cannot send: {e:#}");
+            }
+        });
+    };
+    view()
+        .flex_none()
+        .p(px(12.0))
+        .gap(px(8.0))
+        .border_t_1()
+        .border_color(c(BORDER))
+        .child(
+            input()
+                .h(px(40.0))
+                .px(px(10.0))
+                .text_size(px(14.0))
+                .text_color(c(FG))
+                .bg(c(SURFACE_ALT))
+                .border_1()
+                .border_color(c(BORDER))
+                .rounded(px(6.0))
+                .placeholder(move || t(if logged_in() { "chat.placeholder" } else { "chat.loginToChat" }))
+                .value(move || draft.get())
+                .on_change(move |t: &str| draft.set(t.to_owned()))
+                .on_submit(move |_: &str| send()),
+        )
+        .child(
+            view().flex_row().justify_end().child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(c(TWITCH))
+                    .hover(|s| s.bg(c(TWITCH_DARK)))
+                    .opacity(move || if logged_in() { 1.0_f32 } else { 0.5 })
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || send())
+                    .child(lucide(Lucide::Send, 16.0, WHITE))
+                    .child(tl("chat.send", 14.0, WHITE).font_weight(FontWeight::SEMIBOLD)),
+            ),
+        )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::HashMap;
+
+    use super::{Part, parts};
+    use secousse_core::EmoteRange;
 
     #[test]
-    fn parses_a_privmsg_with_emotes() {
-        let line = "@color=#FF0000;display-name=Bob;emotes=25:6-10 :bob!bob@bob.tmi.twitch.tv PRIVMSG #squeezie :hello Kappa world";
-        let (tags, command, body) = split(line).unwrap();
-        assert_eq!(command, "PRIVMSG");
-        let emotes: Emotes = Arc::default();
-        emotes.write().unwrap().insert("world".into(), ("u".into(), 24.0));
-        let m = message(&tags, body, &emotes);
-        assert_eq!(m.name, "Bob");
-        assert_eq!(m.color, 0xff0000);
+    fn splits_twitch_and_named_emotes() {
+        let global: HashMap<String, String> = [("LUL".to_owned(), "g".to_owned())].into();
+        let local: HashMap<String, String> = [("catJAM".to_owned(), "l".to_owned())].into();
+        let ranges = [EmoteRange { id: "25".into(), start: 3, end: 7 }];
+        let p = parts("hé Kappa LUL catJAM !", &ranges, &global, &local);
         assert_eq!(
-            m.parts,
+            p,
             vec![
-                Part::Text("hello ".into()),
-                Part::Emote { url: "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/1.0".into(), width: 24.0 },
+                Part::Text("hé ".into()),
+                Part::Emote { name: "Kappa".into(), url: "https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/2.0".into() },
                 Part::Text(" ".into()),
-                Part::Emote { url: "u".into(), width: 24.0 },
+                Part::Emote { name: "LUL".into(), url: "g".into() },
+                Part::Text(" ".into()),
+                Part::Emote { name: "catJAM".into(), url: "l".into() },
+                Part::Text(" !".into()),
             ]
         );
     }

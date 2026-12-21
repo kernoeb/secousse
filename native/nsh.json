@@ -1,9 +1,15 @@
 {
-  "name": "Secousse NSH",
+  "name": "Secousse",
   "id": "com.kernoeb.secousse.nsh",
   "version": "0.0.1",
   "build": 1,
   "rust": ".",
   "root": "App",
-  "appearance": "dark"
+  "appearance": "dark",
+  "icon": {
+    "macos": "assets/icon.png",
+    "linux": "assets/icon.png",
+    "windows": "assets/icon.png"
+  },
+  "singleInstance": true
 }
