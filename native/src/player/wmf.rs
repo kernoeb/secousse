@@ -563,6 +563,20 @@ impl Output {
     }
 }
 
+/// Opens and drops a player that plays nothing: the first one of the app
+/// spends over a second loading the system's media components.
+pub fn warm_up() {
+    std::thread::spawn(|| {
+        let (out, _) = Output::new();
+        let Ok(engine) = &out.engine else { return };
+        lock(&engine.formats).1 = Some(Format::Audio { sample_rate: 48_000, channels: 2 });
+        if let Err(e) = engine.open(0.0).and_then(|()| engine.player.Play()) {
+            log::warn!("player warm-up: {e}");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    });
+}
+
 /// The picture's place in the window. On the window's thread only.
 pub struct Host {
     screen: Option<(Arc<Screen>, MediaPlayer)>,

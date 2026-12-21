@@ -17,7 +17,10 @@ test("plays, rewinds and switches channel", async () => {
   await app.waitFor(`id:video-${first}`);
   await app.wait(20000);
   // The controls and their menu, over the picture.
-  await app.hover(`id:player-${first}`);
+  for (let i = 0; i < 6 && app.count("id:quality") === 0; i++) {
+    await app.hover(i % 2 ? `id:player-${first}` : "id:chat-list");
+  }
+  console.log("controls shown:", app.count("id:quality"));
   await app.press("id:quality");
   await app.wait(500);
   await app.screenshot("shots/live.png");

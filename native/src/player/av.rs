@@ -35,6 +35,9 @@ pub fn on_main(f: impl FnOnce() + Send + 'static) {
     DispatchQueue::main().exec_async(f);
 }
 
+/// Nothing to load ahead: a player starts at once.
+pub fn warm_up() {}
+
 /// The view that shows the picture.
 pub struct Host(Retained<NSView>);
 
