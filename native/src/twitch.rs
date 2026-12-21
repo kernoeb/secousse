@@ -16,6 +16,8 @@ pub struct Variant {
     pub url: String,
     /// Peak bits per second, from the master playlist's BANDWIDTH.
     pub bandwidth: u64,
+    /// Lines of the picture, from RESOLUTION: the quality the user picks keeps it.
+    pub height: u32,
 }
 
 /// The variants of `login`'s live stream, best first.
@@ -66,6 +68,7 @@ pub fn parse_master(master: &str) -> Vec<Variant> {
     let mut out = Vec::new();
     let mut name = None;
     let mut bandwidth = 0u64;
+    let mut height = 0u32;
     for line in master.lines() {
         if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             name = attr(attrs, "IVS-NAME").or_else(|| attr(attrs, "VIDEO"));
@@ -74,10 +77,16 @@ pub fn parse_master(master: &str) -> Vec<Variant> {
                 .find_map(|a| a.strip_prefix("BANDWIDTH="))
                 .and_then(|b| b.parse().ok())
                 .unwrap_or(0);
+            height = attrs
+                .split(',')
+                .find_map(|a| a.strip_prefix("RESOLUTION="))
+                .and_then(|r| r.split_once('x'))
+                .and_then(|(_, h)| h.parse().ok())
+                .unwrap_or(0);
         } else if !line.starts_with('#') && !line.is_empty() {
             let name = name.take().unwrap_or_else(|| "?".into());
             if name != "audio_only" {
-                out.push(Variant { name, url: line.to_owned(), bandwidth });
+                out.push(Variant { name, url: line.to_owned(), bandwidth, height });
             }
         }
     }

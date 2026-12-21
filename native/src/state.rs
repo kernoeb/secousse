@@ -31,6 +31,8 @@ pub struct Prefs {
     pub chat_open: bool,
     pub volume: f64,
     pub muted: bool,
+    /// The height of the quality last picked, -1 for Auto.
+    pub preferred_quality_height: i64,
     /// "system", or a language code.
     pub language: String,
 }
@@ -45,6 +47,7 @@ impl Default for Prefs {
             chat_open: true,
             volume: 1.0,
             muted: false,
+            preferred_quality_height: -1,
             language: "system".to_owned(),
         }
     }
@@ -99,6 +102,8 @@ pub struct Ctx {
     /// Stream Together guests by channel id, for the lists.
     pub collabs: Signal<HashMap<String, Vec<model::Guest>>>,
     pub fullscreen: Signal<bool>,
+    /// The channels open in pop-out windows.
+    pub popouts: Signal<Vec<String>>,
 }
 
 impl Ctx {
@@ -118,6 +123,7 @@ impl Ctx {
             info: signal(HashMap::new()),
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
+            popouts: signal(Vec::new()),
         }
     }
 

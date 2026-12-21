@@ -46,7 +46,7 @@ struct Broadcast {
 }
 
 #[derive(Clone, Copy)]
-struct Rewind {
+pub struct Rewind {
     ctx: Ctx,
     id: u64,
     channel: Signal<String>,
@@ -197,11 +197,11 @@ impl Rewind {
     }
 
     /// The player's `rewind` prop.
-    fn prop(self) -> JsonValue {
+    pub fn prop(self) -> JsonValue {
         self.session.with(|s| s.as_ref().map_or(JsonValue::Null, |s| json!({ "url": s.url, "at": s.at, "seq": s.seq })))
     }
 
-    fn on_player_event(self, e: &NativeEvent) {
+    pub fn on_player_event(self, e: &NativeEvent) {
         match &*e.name {
             "vod" if self.rewound() => {
                 if let Some(p) = e.data.get("position").and_then(JsonValue::as_f64) {
@@ -233,7 +233,9 @@ fn behind(seconds: f64) -> String {
 
 /// The tile's player with its rewind controls over it: the tile mounts this
 /// in place of the bare player. `at` is the tile's index in the grid.
-pub fn with_rewind(ctx: Ctx, at: usize, channel: &str, player: NativeView) -> View {
+/// The rewind state of tile `at`. The player's `rewind` prop reads
+/// [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
+pub fn attach(ctx: Ctx, at: usize, channel: &str) -> Rewind {
     let rw = Rewind::new(ctx, channel);
     TILES.with(|t| t.borrow_mut().insert(at, rw));
     cleanup(move || {
@@ -248,6 +250,11 @@ pub fn with_rewind(ctx: Ctx, at: usize, channel: &str, player: NativeView) -> Vi
     if at == 0 {
         test_seeks(rw);
     }
+    rw
+}
+
+/// The player with the timeline over its bottom edge.
+pub fn with_rewind(rw: Rewind, player: View) -> View {
     let hovered = signal(false);
     let dragging = signal(false);
     let shown = move || hovered.get() || dragging.get() || rw.entering.get();
@@ -255,7 +262,7 @@ pub fn with_rewind(ctx: Ctx, at: usize, channel: &str, player: NativeView) -> Vi
         .flex_1()
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-        .child(player.prop("rewind", move || rw.prop()).on_native_event(move |e: &NativeEvent| rw.on_player_event(e)).flex_1())
+        .child(player)
         .child(dynamic(move || {
             rw.visible().then(|| {
                 view()

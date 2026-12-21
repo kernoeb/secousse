@@ -295,6 +295,13 @@ struct Av {
     switched_at: AtomicU64,
     /// Rewind (VOD) mode: see `vod.rs`.
     vod: vod::State,
+    /// Paused by the user: the feed is stopped and the control thread
+    /// leaves the rate at 0.
+    paused: AtomicBool,
+    /// A quality the user picked: adaptive bitrate leaves it alone.
+    pinned: AtomicBool,
+    /// The `quality` prop: null for auto, a height, or a rendition's name.
+    want: Mutex<JsonValue>,
 }
 
 impl Av {
@@ -358,7 +365,6 @@ struct SbufPlayer {
     av: Arc<Av>,
     context: ComponentContext,
     channel: Option<String>,
-    quality: Option<String>,
 }
 
 pub const NAME: &str = "secousse.player";
@@ -433,15 +439,46 @@ impl SbufPlayer {
             abr_request: std::sync::atomic::AtomicI8::new(0),
             switched_at: AtomicU64::new(0),
             vod: vod::State::default(),
+            paused: AtomicBool::new(false),
+            pinned: AtomicBool::new(false),
+            want: Mutex::new(JsonValue::Null),
         });
         start_control(av.clone(), context.clone());
-        Self { view, av, context, channel: None, quality: None }
+        Self { view, av, context, channel: None }
+    }
+
+    /// Pausing stops the feed and keeps the last frame. Playing again starts
+    /// at the live edge, as the Tauri app's `startLoad(-1)` does.
+    fn set_paused(&self, on: bool) {
+        if self.av.paused.swap(on, Ordering::SeqCst) == on {
+            return;
+        }
+        if on {
+            self.av.generation.fetch_add(1, Ordering::SeqCst);
+            self.av.set_rate(0.0, None);
+        } else {
+            self.load();
+        }
+    }
+
+    /// Pins a rendition, or gives the choice back to adaptive bitrate. The
+    /// feed takes the new level at its next playlist: no reload.
+    fn set_quality(&self, want: JsonValue) {
+        let found = pick(&self.av.levels.lock().unwrap_or_else(|e| e.into_inner()), &want);
+        *self.av.want.lock().unwrap_or_else(|e| e.into_inner()) = want;
+        self.av.pinned.store(found.is_some(), Ordering::SeqCst);
+        if let Some(i) = found
+            && self.av.level.swap(i, Ordering::SeqCst) != i
+        {
+            self.av.abr_request.store(0, Ordering::SeqCst);
+            self.av.switched_at.store(now_ms() as u64, Ordering::SeqCst);
+        }
     }
 
     fn load(&self) {
         self.av.vod.leave();
         let Some(channel) = self.channel.clone().filter(|c| !c.is_empty()) else { return };
-        let quality = self.quality.clone().or_else(|| std::env::var("SECOUSSE_QUALITY").ok());
+        let quality = std::env::var("SECOUSSE_QUALITY").ok();
         let av = self.av.clone();
         let context = self.context.clone();
         let generation = av.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -458,7 +495,9 @@ impl SbufPlayer {
             while current() {
                 let (variants, start) = match twitch::variants(&channel) {
                     Ok(v) => {
-                        let start = quality.as_ref().and_then(|q| v.iter().position(|x| &x.name == q)).unwrap_or(0);
+                        let pinned = pick(&v, &av.want.lock().unwrap_or_else(|e| e.into_inner()));
+                        av.pinned.store(pinned.is_some(), Ordering::SeqCst);
+                        let start = pinned.or_else(|| quality.as_ref().and_then(|q| v.iter().position(|x| &x.name == q))).unwrap_or(0);
                         (v, start)
                     }
                     Err(e) => {
@@ -471,8 +510,10 @@ impl SbufPlayer {
                 };
                 wait = Duration::from_secs(2);
                 context.emit("status", json!({ "text": format!("{channel} · auto ({})", variants[start].name) }));
+                let list: Vec<JsonValue> = variants.iter().map(|v| json!({ "name": v.name, "height": v.height })).collect();
+                context.emit("levels", json!({ "levels": list }));
                 *av.levels.lock().unwrap_or_else(|e| e.into_inner()) = variants;
-                if av.level.load(Ordering::SeqCst) == 0 || !current() {
+                if av.pinned.load(Ordering::SeqCst) || av.level.load(Ordering::SeqCst) == 0 || !current() {
                     av.level.store(start, Ordering::SeqCst);
                 }
                 // A parser bug must not end playback for good: a panic in the
@@ -495,6 +536,15 @@ impl SbufPlayer {
             }
         });
     }
+}
+
+/// The rendition `want` names: the first of a height, or a name. None: auto.
+fn pick(levels: &[twitch::Variant], want: &JsonValue) -> Option<usize> {
+    if let Some(h) = want.as_u64() {
+        return levels.iter().position(|v| u64::from(v.height) == h);
+    }
+    let name = want.as_str()?;
+    levels.iter().position(|v| v.name == name)
 }
 
 /// One playlist entry: its media sequence, URL, wall-clock start, init segment.
@@ -1018,6 +1068,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
         let mut outage_ms = 0.0f64;
         let mut last_stall_ms = 0.0f64;
         let mut last_probe_ms = 0.0f64;
+        let mut was_started = false;
         let probing = Arc::new(AtomicBool::new(false));
         let mut vod_tick = vod::Tick::default();
         while av.alive.load(Ordering::SeqCst) {
@@ -1043,7 +1094,12 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                 let behind = latency.filter(|_| edge.is_finite()).map(|l| l - edge);
                 (tl.end, tl.started, latency, behind, tl.segment)
             };
-            if !started {
+            // The first frame after a load, a flush or a reconnect ends the loading state.
+            if started != was_started {
+                was_started = started;
+                context.emit("playing", json!({ "playing": started }));
+            }
+            if !started || av.paused.load(Ordering::SeqCst) {
                 continue;
             }
             let ahead = end - av.clock();
@@ -1084,6 +1140,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                 && arrival.is_some_and(|a| a < 0.8)
                 && ahead < START_CUSHION + av.extra() + 0.5
                 && level + 1 < count
+                && !av.pinned.load(Ordering::SeqCst)
                 && av.abr_request.load(Ordering::SeqCst) == 0
             {
                 log::info!("stream arriving at {:.2}× real time: one quality down", arrival.unwrap_or(0.0));
@@ -1092,6 +1149,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
             }
             // Up: every 20 s of healthy play, probe the next rendition's capacity.
             if level > 0
+                && !av.pinned.load(Ordering::SeqCst)
                 && since_switch > 20_000.0
                 && now - last_stall_ms > 20_000.0
                 && now - last_probe_ms > 20_000.0
@@ -1132,6 +1190,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                     && now - last_stall_ms < 30_000.0
                     && since_switch > 8000.0
                     && level + 1 < count
+                    && !av.pinned.load(Ordering::SeqCst)
                     && av.abr_request.load(Ordering::SeqCst) == 0
                 {
                     log::info!("second stall within 30 s: one quality down");
@@ -1217,19 +1276,27 @@ impl NativeComponent for SbufPlayer {
             }
             return;
         }
-        if name == "muted" {
-            let on = value.and_then(JsonValue::as_bool).unwrap_or(false);
-            // SAFETY: the audio renderer's documented API.
-            unsafe { let _: () = msg_send![&*self.av.audio, setMuted: on]; }
-            return;
-        }
-        let value = value.and_then(|v| v.as_str()).map(str::to_owned);
         match name {
-            "channel" => self.channel = value,
-            "quality" => self.quality = value,
-            _ => return,
+            "muted" => {
+                let on = value.and_then(JsonValue::as_bool).unwrap_or(false);
+                // SAFETY: the audio renderer's documented API.
+                unsafe { let _: () = msg_send![&*self.av.audio, setMuted: on]; }
+            }
+            "volume" => {
+                #[allow(clippy::cast_possible_truncation, reason = "a volume from 0 to 1")]
+                let v = value.and_then(JsonValue::as_f64).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
+                // SAFETY: as above.
+                unsafe { let _: () = msg_send![&*self.av.audio, setVolume: v]; }
+            }
+            "paused" => self.set_paused(value.and_then(JsonValue::as_bool).unwrap_or(false)),
+            "quality" => self.set_quality(value.cloned().unwrap_or(JsonValue::Null)),
+            "channel" => {
+                self.channel = value.and_then(|v| v.as_str()).map(str::to_owned);
+                self.av.paused.store(false, Ordering::SeqCst);
+                self.load();
+            }
+            _ => {}
         }
-        self.load();
     }
 
     fn command(&mut self, name: &str, _args: &JsonValue) {
@@ -1260,6 +1327,16 @@ impl Drop for SbufPlayer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn picks_a_quality_by_height_or_name() {
+        let v = |name: &str, height| crate::twitch::Variant { name: name.into(), url: String::new(), bandwidth: 0, height };
+        let levels = [v("1080p60", 1080), v("720p60", 720), v("720p30", 720)];
+        assert_eq!(super::pick(&levels, &serde_json::json!(720)), Some(1));
+        assert_eq!(super::pick(&levels, &serde_json::json!("720p30")), Some(2));
+        assert_eq!(super::pick(&levels, &serde_json::json!(1440)), None);
+        assert_eq!(super::pick(&levels, &serde_json::Value::Null), None);
+    }
+
     #[test]
     fn reads_sequences_discontinuities_and_prefetch() {
         let text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n#EXT-X-PROGRAM-DATE-TIME:2026-12-20T19:06:46.833Z\n#EXTINF:2.000,Amazon\nhttps://a/ad.ts\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-12-20T19:06:48.833Z\n#EXTINF:2.000,live\nhttps://a/live.ts\n#EXT-X-TWITCH-PREFETCH:https://a/next.ts\n";
