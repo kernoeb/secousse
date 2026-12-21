@@ -16,7 +16,7 @@ test("shows a live channel's chat", async () => {
   await app.wait(3000);
   await app.screenshot("shots/chat.png");
 
-  await app.wheel("id:chat-list", { x: 0, y: -400 });
+  await app.scroll("id:chat-list", -400);
   await app.waitUntil(() => app.shows("id:chat-scroll-bottom"), { timeout: 5000 });
   const frozen = app.texts().filter(isTime).join("|");
   await app.wait(3000);
