@@ -26,6 +26,9 @@ pub const APP_ID: &str = "com.kernoeb.secousse.nsh";
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
+        // reqwest brings rustls with aws-lc-rs and tungstenite with ring: with
+        // both, rustls picks neither and the chat socket panics.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("secousse-core")
