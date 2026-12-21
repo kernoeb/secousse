@@ -232,6 +232,10 @@ impl Output {
         }
     }
 
+    /// Nothing to open ahead: the renderers decode what they are given.
+    #[allow(clippy::unused_self, reason = "the same interface on every system")]
+    pub fn prepare(&self, _at: f64) {}
+
     /// Drops what is queued.
     pub fn flush(&self) {
         // SAFETY: allowed at any time.

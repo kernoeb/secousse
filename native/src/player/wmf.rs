@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use nsh_platform_windows::Placement;
 use windows::Foundation::{Rect, TimeSpan, TypedEventHandler};
@@ -41,6 +42,11 @@ fn span(seconds: f64) -> TimeSpan {
     #[allow(clippy::cast_possible_truncation, reason = "100 ns ticks of a stream's clock, far below i64's range")]
     let duration = (seconds.max(0.0) * 1e7).round() as i64;
     TimeSpan { Duration: duration }
+}
+
+/// `SECOUSSE_WMF=live,realtime` turns these options on, to compare them.
+fn option(name: &str) -> bool {
+    std::env::var("SECOUSSE_WMF").unwrap_or_default().split(',').any(|o| o == name)
 }
 
 /// Runs `f` where the last reference to a player may be dropped: anywhere here.
@@ -145,6 +151,8 @@ struct Feed {
     video: Mutex<Lane>,
     audio: Mutex<Lane>,
     base: Mutex<f64>,
+    /// The player has a source over this feed.
+    open: AtomicBool,
 }
 
 impl Feed {
@@ -191,6 +199,8 @@ struct Screen {
     wanted: AtomicU64,
     /// Frames shown, for the tests.
     shown: AtomicU32,
+    /// When the source was opened, until its first picture.
+    opened: Mutex<Option<Instant>>,
 }
 
 impl Screen {
@@ -216,7 +226,7 @@ impl Screen {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             factory.CreateSwapChainForComposition(&device, &desc, None)?
         };
-        Ok(Self { device, swap, size: Mutex::new(size), wanted: AtomicU64::new(0), shown: AtomicU32::new(0) })
+        Ok(Self { device, swap, size: Mutex::new(size), wanted: AtomicU64::new(0), shown: AtomicU32::new(0), opened: Mutex::default() })
     }
 
     /// Copies the player's current picture, fitted in the view.
@@ -250,6 +260,9 @@ impl Screen {
             self.swap.Present(0, DXGI_PRESENT(0)).ok()?;
         }
         self.shown.fetch_add(1, Ordering::Relaxed);
+        if let Some(at) = lock(&self.opened).take() {
+            log::info!("first picture after {} ms", at.elapsed().as_millis());
+        }
         Ok(())
     }
 }
@@ -306,7 +319,7 @@ impl Engine {
         let screen = Arc::new(Screen::new()?);
         let player = MediaPlayer::new()?;
         player.SetAutoPlay(false)?;
-        player.SetRealTimePlayback(true)?;
+        player.SetRealTimePlayback(option("realtime"))?;
         player.SetIsVideoFrameServerEnabled(true)?;
         // Not a media app of its own in the volume panel and for media keys.
         player.CommandManager()?.SetIsEnabled(false)?;
@@ -339,9 +352,11 @@ impl Engine {
     }
 
     /// A new source over what is queued, its clock at 0 when ours is at `at`.
-    fn start(&self, rate: f32, at: f64) -> Result<()> {
+    fn open(&self, at: f64) -> Result<()> {
         let feed = Arc::clone(&lock(&self.feed));
         *lock(&feed.base) = at;
+        feed.open.store(true, Ordering::SeqCst);
+        *lock(&self.screen.opened) = Some(Instant::now());
         let video = VideoStreamDescriptor::Create(&VideoEncodingProperties::CreateH264()?)?;
         let source = match lock(&self.formats).1 {
             Some(Format::Audio { sample_rate, channels }) => {
@@ -350,7 +365,7 @@ impl Engine {
             }
             _ => MediaStreamSource::CreateFromDescriptor(&video)?,
         };
-        source.SetIsLive(true)?;
+        source.SetIsLive(option("live"))?;
         source.SetCanSeek(false)?;
         // We buffer ourselves: the player starts on what it is given.
         source.SetBufferTime(span(0.0))?;
@@ -360,7 +375,18 @@ impl Engine {
         source.SampleRequested(&TypedEventHandler::<MediaStreamSource, MediaStreamSourceSampleRequestedEventArgs>::new(move |_, e| {
             feed.answer(e.ok()?.Request()?)
         }))?;
-        self.player.SetSource(&MediaSource::CreateFromMediaStreamSource(&source)?)?;
+        self.player.SetSource(&MediaSource::CreateFromMediaStreamSource(&source)?)
+    }
+
+    /// Plays from `at`, from the source [`Output::prepare`] opened there if any.
+    fn start(&self, rate: f32, at: f64) -> Result<()> {
+        let ready = {
+            let feed = lock(&self.feed);
+            feed.open.load(Ordering::SeqCst) && (*lock(&feed.base) - at).abs() < 0.001
+        };
+        if !ready {
+            self.open(at)?;
+        }
         self.session.SetPlaybackRate(f64::from(rate))?;
         self.player.Play()
     }
@@ -435,6 +461,19 @@ impl Output {
     /// Plays audio frames at their time.
     pub fn play(&self, frames: &[&Frame], format: &Format, shift: f64) {
         self.push(frames, format, shift);
+    }
+
+    /// Opens the player on what is queued while the buffer fills: opening takes
+    /// it a while, and the live moves on meanwhile.
+    pub fn prepare(&self, at: f64) {
+        let Ok(engine) = &self.engine else { return };
+        // The source needs both streams from the start.
+        if lock(&engine.feed).open.load(Ordering::SeqCst) || lock(&engine.formats).1.is_none() {
+            return;
+        }
+        if let Err(e) = engine.open(at) {
+            engine.fail("open", &e);
+        }
     }
 
     /// Drops what is queued.

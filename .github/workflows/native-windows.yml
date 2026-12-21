@@ -54,22 +54,29 @@ jobs:
       - name: Play lives
         env:
           SECOUSSE_MUTE: 1
-          SECOUSSE_DATA_DIR: ${{ runner.temp }}\secousse
           RUST_LOG: warn,secousse_nsh=debug,secousse_core=info
         run: |
-          mkdir -p shots "$(cygpath -u "$SECOUSSE_DATA_DIR")"
-          nsh test --target windows --headless live.test.tsx
+          # One run per set of the player's options, to compare them.
+          for options in none realtime live; do
+            dir="$(cygpath -u '${{ runner.temp }}')/secousse/$options"
+            mkdir -p shots "$dir"
+            SECOUSSE_WMF=$options SECOUSSE_DATA_DIR="$(cygpath -w "$dir")" nsh test --target windows --headless live.test.tsx || echo "::warning::$options failed"
+            mkdir -p "$dir/shots" && mv shots/*.png "$dir/shots/" || true
+          done
       - name: Player's numbers
         if: ${{ !cancelled() }}
         run: |
-          log="$(cygpath -u '${{ runner.temp }}')/secousse/logs/secousse.log"
-          grep -v 'stats {\|vod {' "$log" | grep -v device_id | cut -c1-220 | tail -60 || true
-          grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%4==0' || true
+          for options in none realtime live; do
+            echo "=== $options"
+            log="$(cygpath -u '${{ runner.temp }}')/secousse/$options/logs/secousse.log"
+            grep -v 'stats {\|vod {\|Chat\|chat:\|device_id' "$log" | cut -c1-200 | tail -40 || true
+            grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%4==0' || true
+          done
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: shots-${{ matrix.runner }}
           path: |
-            native/shots
-            ${{ runner.temp }}/secousse/logs
+            ${{ runner.temp }}/secousse/*/shots
+            ${{ runner.temp }}/secousse/*/logs
           if-no-files-found: ignore

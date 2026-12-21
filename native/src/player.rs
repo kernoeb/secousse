@@ -502,6 +502,9 @@ impl Placer {
             // Start once a cushion is buffered: frames now arrive as they are
             // encoded, so starting on the first one leaves nothing for jitter.
             let begin = *tl.begin.get_or_insert(self.segment_first + shift);
+            if !tl.started {
+                av.out.prepare(begin);
+            }
             if !tl.started && self.ours - begin >= START_CUSHION + av.extra() {
                 tl.started = true;
                 av.set_rate(1.0, Some(begin));

@@ -16,8 +16,12 @@ test("plays, rewinds and switches channel", async () => {
   await app.press(`id:row-${first}`);
   await app.waitFor(`id:video-${first}`);
   await app.wait(20000);
+  // The controls and their menu, over the picture.
   await app.hover(`id:player-${first}`);
+  await app.press("id:quality");
+  await app.wait(500);
   await app.screenshot("shots/live.png");
+  await app.press("id:quality");
   await app.keyboard.press("left");
   await app.wait(10000);
   await app.screenshot("shots/live-rewound.png");
