@@ -745,6 +745,7 @@ impl Shown {
 }
 
 /// Which chat a panel shows, and as whom.
+#[derive(Clone)]
 pub struct Source {
     pub channel: Memo<Option<String>>,
     /// Its id for `core`: `main`, or the pop-out window's.

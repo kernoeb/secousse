@@ -91,7 +91,8 @@ pub fn App() -> impl IntoElement {
                     .on_mouse_leave(move |_: &MouseEvent| idle.reset())
                     .child(dynamic(move || (!full.get()).then(|| sidebar::sidebar(ctx))))
                     .child(view().flex_1().min_w(px(0.0)).child(main))
-                    .child(chat::panel(ctx, hub, chat)),
+                    // The browse page plays nothing, so it has no chat.
+                    .child(dynamic(move || (!empty.get()).then(|| chat::panel(ctx, hub, chat.clone())))),
             )
     };
     let mut bar = TitleBarOptions::default();
