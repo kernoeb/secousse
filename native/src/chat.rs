@@ -18,7 +18,7 @@ use secousse_core::{ChatClear, ChatEvent, ChatMessage, EmoteRange, ReplyParent};
 use crate::i18n::{t, tf};
 use crate::state::Ctx;
 use crate::style::{BASE, BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, ca, tl};
-use crate::widgets::{lucide, tip};
+use crate::widgets::{lucide, tip_fn};
 
 /// As the Tauri app: older lines are dropped.
 const MAX_LINES: usize = 300;
@@ -987,7 +987,7 @@ fn open_button(shown: Shown) -> View {
         .bg(c(TWITCH))
         .hover(|s| s.bg(c(TWITCH_DARK)))
         .cursor(Cursor::Pointer)
-        .tooltip(tip(t("chat.open")))
+        .tooltip(tip_fn(|| t("chat.open")))
         .test_id("chat-open")
         .on_press(move || shown.set(true))
         .child(lucide(Lucide::PanelLeft, 20.0, WHITE))
@@ -1010,7 +1010,7 @@ fn header(shown: Shown) -> View {
                 .opacity(0.8)
                 .cursor(Cursor::Pointer)
                 .hover(|s| s.bg(c(HOVER)).opacity(1.0))
-                .tooltip(tip(t("chat.close")))
+                .tooltip(tip_fn(|| t("chat.close")))
                 .test_id("chat-close")
                 .on_press(move || shown.set(false))
                 .child(lucide(Lucide::PanelRight, 16.0, FG)),
@@ -1085,7 +1085,7 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
             .rounded_r(px(2.0));
     }
     if let Some(kind) = l.deleted {
-        v = v.opacity(0.5).tooltip(tip(t(kind.key())));
+        v = v.opacity(0.5).tooltip(tip_fn(move || t(kind.key())));
     }
     if let Some(r) = &l.reply {
         v = v.child(
@@ -1130,7 +1130,13 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
     }
     line = line
         .child(space(4.0))
-        .child(text(format!("{}:", l.name)).font_weight(FontWeight::BOLD).text_color(c(l.color.unwrap_or(NO_COLOR))))
+        .child(
+            text(format!("{}:", l.name))
+                .font_weight(FontWeight::BOLD)
+                .text_color(c(l.color.unwrap_or(NO_COLOR)))
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.bg(c(HOVER))),
+        )
         .child(space(8.0));
     let deleted = l.deleted.is_some();
     let mut body = text("");
@@ -1163,7 +1169,7 @@ fn reply_button(p: Panel, target: Line) -> View {
         .group_hover(|s| s.opacity(1.0))
         .group_named("reply")
         .cursor(Cursor::Pointer)
-        .tooltip(tip(t("chat.reply")))
+        .tooltip(tip_fn(|| t("chat.reply")))
         .test_id("chat-reply")
         .on_press(move || p.start_reply(&target))
         .child(lucide(Lucide::Reply, 14.0, MUTED).group_hover_named("reply", |s| s.text_color(c(WHITE))))
@@ -1297,7 +1303,7 @@ fn reply_bar(p: Panel, r: &ReplyParent) -> View {
                 .group_named("cancel")
                 .hover(|s| s.bg(c(HOVER)))
                 .cursor(Cursor::Pointer)
-                .tooltip(tip(t("chat.cancelReply")))
+                .tooltip(tip_fn(|| t("chat.cancelReply")))
                 .test_id("chat-cancel-reply")
                 .on_press(move || p.reply_to.set(None))
                 .child(lucide(Lucide::X, 14.0, MUTED).group_hover_named("cancel", |s| s.text_color(c(WHITE)))),

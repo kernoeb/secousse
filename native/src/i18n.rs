@@ -106,12 +106,14 @@ fn compact_in(lang: Lang, n: u64) -> String {
         let s = format!("{}", (x * 10.0).round() / 10.0);
         if lang == Lang::En { s } else { s.replace('.', ",") }
     };
+    // A count that rounds to 1000K reads 1M, as Intl does.
+    let thousands = n < 1_000_000 && (f / 100.0).round() < 10_000.0;
     match (lang, n) {
         (_, 0..1_000) => n.to_string(),
-        (Lang::En, 1_000..1_000_000) => format!("{}K", one(f / 1e3)),
+        (Lang::En, _) if thousands => format!("{}K", one(f / 1e3)),
         (Lang::En, _) => format!("{}M", one(f / 1e6)),
-        (Lang::Fr, 1_000..1_000_000) => format!("{}\u{a0}k", one(f / 1e3)),
-        (Lang::Es, 1_000..1_000_000) => format!("{}\u{a0}mil", one(f / 1e3)),
+        (Lang::Fr, _) if thousands => format!("{}\u{a0}k", one(f / 1e3)),
+        (Lang::Es, _) if thousands => format!("{}\u{a0}mil", one(f / 1e3)),
         (Lang::Fr | Lang::Es, _) => format!("{}\u{a0}M", one(f / 1e6)),
     }
 }
@@ -150,5 +152,9 @@ mod tests {
         assert_eq!(compact_in(Lang::En, 1_250_000), "1.3M");
         assert_eq!(compact_in(Lang::Fr, 4_800), "4,8\u{a0}k");
         assert_eq!(compact_in(Lang::Es, 4_800), "4,8\u{a0}mil");
+        assert_eq!(compact_in(Lang::En, 999_949), "999.9K");
+        assert_eq!(compact_in(Lang::En, 999_950), "1M");
+        assert_eq!(compact_in(Lang::Fr, 999_999), "1\u{a0}M");
+        assert_eq!(compact_in(Lang::Es, 999_950), "1\u{a0}M");
     }
 }

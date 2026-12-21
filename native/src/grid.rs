@@ -7,7 +7,7 @@ use nsh_icon_lucide::Lucide;
 use crate::state::Ctx;
 use crate::i18n::{t, tf};
 use crate::style::{BASE, BORDER, FG, HOVER, LIVE, MUTED, SURFACE_ALT, TWITCH, WHITE, c, ca, label};
-use crate::widgets::{lucide, tip};
+use crate::widgets::{lucide, tip_fn};
 
 pub fn grid(ctx: Ctx) -> View {
     let count = move || ctx.prefs.with(|p| p.grid_channels.len());
@@ -34,7 +34,7 @@ pub fn grid(ctx: Ctx) -> View {
                         .rounded(px(4.0))
                         .cursor(Cursor::Pointer)
                         .hover(|s| s.bg(c(HOVER)))
-                        .tooltip(tip(t(if ctx.fullscreen.get() { "grid.exitFullscreen" } else { "grid.fullscreenAll" })))
+                        .tooltip(tip_fn(move || t(if ctx.fullscreen.get() { "grid.exitFullscreen" } else { "grid.fullscreenAll" })))
                         .on_press(move || ctx.fullscreen.update(|f| *f = !*f))
                         .child(lucide(if ctx.fullscreen.get() { Lucide::Minimize } else { Lucide::Maximize }, 14.0, FG))
                         .child(label(t(if ctx.fullscreen.get() { "grid.exitFullscreen" } else { "grid.fullscreen" }), 12.0, FG)),
@@ -131,7 +131,7 @@ fn overlay_button(icon: nsh_icon::Icon, hint: &'static str, hover: AdaptiveColor
         .bg(ca(0, 0.7))
         .cursor(Cursor::Pointer)
         .hover(move |s| s.bg(hover))
-        .tooltip(tip(t(hint)))
+        .tooltip(tip_fn(move || t(hint)))
         .on_press(press)
         .child(lucide(icon, 14.0, WHITE))
 }

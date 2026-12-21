@@ -110,14 +110,19 @@ const DONE_PAGE: &str = concat!(
     "</style></head><body><div class=\"ok\">Login successful!</div><div>You can close this tab and return to Secousse.</div></body></html>"
 );
 
+/// The Tauri app's page: a spinner, then the result.
 const CATCH_PAGE: &str = concat!(
     "<!DOCTYPE html><html><head><title>Secousse - Login</title><style>",
-    "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0e0e10;color:#efeff1;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;flex-direction:column}.err{color:#ff4444}",
-    "</style></head><body><div id=\"s\">Processing login...</div><script>",
-    "const t=new URLSearchParams(location.hash.substring(1)).get('access_token');",
-    "const s=document.getElementById('s');",
-    "if(t){fetch('/callback?token='+encodeURIComponent(t)).then(()=>{s.textContent='Login successful! You can close this tab and return to Secousse.'}).catch(()=>{s.className='err';s.textContent='Failed to save token'})}",
-    "else{s.className='err';s.textContent='No token received. Please try again.'}",
+    "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0e0e10;color:#efeff1;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;flex-direction:column}",
+    ".spinner{border:4px solid #3f3f46;border-top:4px solid #9146ff;border-radius:50%;width:40px;height:40px;animation:spin 1s linear infinite;margin-bottom:20px}",
+    "@keyframes spin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}.success{color:#00c853}.error{color:#ff4444}",
+    "</style></head><body><div class=\"spinner\" id=\"spinner\"></div><div id=\"status\">Processing login...</div><script>",
+    "const token=new URLSearchParams(location.hash.substring(1)).get('access_token');",
+    "const spin=document.getElementById('spinner'),msg=document.getElementById('status');",
+    "if(token){fetch('/callback?token='+encodeURIComponent(token)).then(()=>{spin.style.display='none';",
+    "msg.innerHTML='<span class=\"success\">Login successful!</span><br><br>You can close this tab and return to Secousse.'})",
+    ".catch(()=>{msg.innerHTML='<span class=\"error\">Failed to save token</span>'})}",
+    "else{spin.style.display='none';msg.innerHTML='<span class=\"error\">No token received. Please try again.</span>'}",
     "</script></body></html>"
 );
 

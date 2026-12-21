@@ -49,6 +49,8 @@ pub fn App() -> impl IntoElement {
     let full = ctx.fullscreen;
     let content = move || {
         controls::follow_window_fullscreen(full);
+        // Bound in the main window: Escape in a pop-out leaves this fullscreen alone.
+        on_key("escape", move |_: &str| full.set(false));
         // A memo: any other change of the preferences (volume, quality)
         // must not rebuild the players.
         let empty = computed(move || ctx.prefs.with(|p| p.grid_channels.is_empty()));
@@ -90,7 +92,6 @@ pub fn App() -> impl IntoElement {
                     .child(chat::panel(ctx, hub, chat)),
             )
     };
-    on_key("escape", move |_: &str| full.set(false));
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;
     bar.height = Some(px(navbar::HEIGHT));
@@ -98,6 +99,7 @@ pub fn App() -> impl IntoElement {
     bar.controls_offset = Some(point(Points(18.0), Points(17.0)));
     let mut attributes = WindowAttributes::default();
     attributes.title_bar = Some(bar);
+    attributes.min_size = Some(Some(size(px(900.0), px(700.0))));
     let shown = signal(true);
     nsh_core::element::desktop::on_reopen(move || shown.set(true));
     let main = app_window()

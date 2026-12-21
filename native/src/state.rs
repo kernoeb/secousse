@@ -245,8 +245,15 @@ impl Ctx {
                     load_collabs(collabs, &list);
                     followed.set(list);
                 }
-                Ok(Err(e)) => log::warn!("followed channels: {e:#}"),
-                Err(e) => log::warn!("followed channels: {e}"),
+                // As `useAuth`: a failed load empties the list.
+                Ok(Err(e)) => {
+                    log::warn!("followed channels: {e:#}");
+                    followed.set(Vec::new());
+                }
+                Err(e) => {
+                    log::warn!("followed channels: {e}");
+                    followed.set(Vec::new());
+                }
             }
             loading.set(false);
         });

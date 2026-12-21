@@ -5,10 +5,8 @@ A native macOS version of Secousse built with [NSH](https://nsh.dev), with no we
 ## Run
 
 ```sh
-SECOUSSE_CHANNEL=<login> cargo run --release
+cargo run --release
 ```
-
-`SECOUSSE_CHANNELS=a,b,c,d` opens a grid of up to 4 channels (only the first has sound).
 
 ## Logs
 

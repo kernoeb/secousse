@@ -36,4 +36,11 @@ test("player overlay", async () => {
   await shot("overlay-rewound");
   await app.wait(4000);
   await shot("overlay-idle");
+
+  // A pop-out's header carries the traffic lights, as the main window's bar.
+  const other = names.find((n) => n !== ch) ?? "";
+  await app.press(`id:pop-${other}`);
+  await app.waitUntil(() => app.windowIds().includes(`popout-${other}`), { timeout: 10000 });
+  await app.wait(3000);
+  await app.window(`popout-${other}`).screenshot("shots/popout-header.png").catch(() => {});
 }, 120000);

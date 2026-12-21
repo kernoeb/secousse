@@ -7,7 +7,7 @@ fn main() -> impl std::process::Termination {
         platform::AppSource::Rust(platform::Root::of::<secousse_nsh::App>()),
         platform::AppOptions {
             title: "Secousse".to_owned(),
-            size: (1280, 800),
+            size: (1440, 900),
             appearance: nsh_core::element::Appearance::Dark,
             ..Default::default()
         },
