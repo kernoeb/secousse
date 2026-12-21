@@ -202,7 +202,7 @@ fn live_view(
         .prop("volume", move || json!(s.volume.get()))
         .prop("paused", move || json!(s.paused.get()))
         .prop("quality", quality)
-        .prop("rewind", move || rewind.map_or(serde_json::Value::Null, |r| r.prop()))
+        .prop("rewind", move || rewind.map_or(serde_json::Value::Null, super::seekbar::Rewind::prop))
         .on_native_event(move |e: &NativeEvent| {
             match &*e.name {
                 "playing" => {

@@ -85,6 +85,7 @@ fn guests(v: &Value) -> Vec<Guest> {
 
 /// A GQL or Helix-shaped user: `get_user_info`'s `user`, a followed channel,
 /// a search result.
+#[must_use]
 pub fn channel(user: &Value) -> Option<Channel> {
     let login = user["login"].as_str()?;
     Some(Channel {
@@ -98,6 +99,7 @@ pub fn channel(user: &Value) -> Option<Channel> {
 }
 
 /// `get_top_streams`: banned channels can come back with no broadcaster.
+#[must_use]
 pub fn top_streams(data: &Value) -> Vec<Channel> {
     data["streams"]["edges"]
         .as_array()
@@ -119,6 +121,7 @@ pub fn top_streams(data: &Value) -> Vec<Channel> {
         .collect()
 }
 
+#[must_use]
 pub fn followed(data: &Value) -> Vec<Channel> {
     data["user"]["followedLiveUsers"]["edges"]
         .as_array()
@@ -128,10 +131,12 @@ pub fn followed(data: &Value) -> Vec<Channel> {
         .collect()
 }
 
+#[must_use]
 pub fn search_results(data: &Value) -> Vec<Channel> {
     data["searchUsers"]["edges"].as_array().into_iter().flatten().filter_map(|e| channel(&e["node"])).collect()
 }
 
+#[must_use]
 pub fn me(data: &Value) -> Option<Me> {
     let v = &data["viewer"];
     Some(Me {
@@ -143,6 +148,7 @@ pub fn me(data: &Value) -> Option<Me> {
 }
 
 /// Collaborations keyed by channel id, from `get_collaborations`.
+#[must_use]
 pub fn collaborations(data: &Value) -> Vec<(String, Vec<Guest>)> {
     data.as_object()
         .into_iter()

@@ -247,7 +247,7 @@ fn parse_traf(traf: &[u8], moof_start: usize, tracks: &[Track], out: &mut Vec<Sa
 
 #[cfg(test)]
 mod tests {
-    /// SECOUSSE_TEST_DIR holds a real `init.mp4` and `seg.mp4` from Twitch.
+    /// `SECOUSSE_TEST_DIR` holds a real `init.mp4` and `seg.mp4` from Twitch.
     #[test]
     fn parses_a_twitch_segment() {
         let Ok(dir) = std::env::var("SECOUSSE_TEST_DIR") else { return };

@@ -19,6 +19,7 @@ const SCOPES: &[&str] = &[
 ];
 
 /// None on a scratch profile: a test must never act as the user.
+#[must_use]
 pub fn stored_token() -> Option<String> {
     if crate::scratch_profile() {
         return None;
@@ -61,6 +62,7 @@ fn short(e: &keyring::Error) -> &'static str {
 }
 
 /// The page Twitch sends the browser to, to sign in.
+#[must_use]
 pub fn authorize_url() -> String {
     format!(
         "https://id.twitch.tv/oauth2/authorize?client_id={}&redirect_uri={REDIRECT}&response_type=token&scope={}",

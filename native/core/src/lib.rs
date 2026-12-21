@@ -46,7 +46,7 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 
 pub fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
 where
-    F: std::future::Future + Send + 'static,
+    F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
     runtime().spawn(future)
@@ -68,7 +68,7 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(DATA_DIR_VAR).filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")
     } else if cfg!(target_os = "windows") {
@@ -193,10 +193,10 @@ pub async fn join_chat(channel: &str, subscriber: &str, events: mpsc::UnboundedS
         entry.subscribers.insert(subscriber.to_owned());
         return Ok(());
     }
-    let mut subscribers = map.remove(&channel).map(|stale| {
+    let mut subscribers = map.remove(&channel).map_or_default(|stale| {
         stale.abort();
         stale.subscribers
-    }).unwrap_or_default();
+    });
     subscribers.insert(subscriber.to_owned());
     let connect = async {
         // Without the name the socket would be anonymous yet kept as logged in,

@@ -100,16 +100,16 @@ pub async fn connect_chat(
     
     // Use authenticated or anonymous connection
     if let (Some(token), Some(user)) = (&access_token, &username) {
-        write.send(Message::Text(format!("PASS oauth:{}", token).into())).await?;
+        write.send(Message::Text(format!("PASS oauth:{token}").into())).await?;
         write.send(Message::Text(format!("NICK {}", user.to_lowercase()).into())).await?;
-        info!("[Chat] Connecting as authenticated user: {}", user);
+        info!("[Chat] Connecting as authenticated user: {user}");
     } else {
         write.send(Message::Text("PASS SCHMOOPIE".into())).await?;
         write.send(Message::Text("NICK justinfan12345".into())).await?;
         info!("[Chat] Connecting as anonymous user");
     }
     
-    write.send(Message::Text(format!("JOIN #{}", channel).into())).await?;
+    write.send(Message::Text(format!("JOIN #{channel}").into())).await?;
 
     let channel_clone = channel.clone();
     let channel_for_read = channel.clone();
@@ -129,7 +129,7 @@ pub async fn connect_chat(
                             "PRIVMSG" => {
                                 if let Some(mut parsed) = parse_irc_message(line) {
                                     // Include channel info so frontend can filter
-                                    parsed.channel = channel_for_read.clone();
+                                    parsed.channel.clone_from(&channel_for_read);
                                     let _ = events.send(ChatEvent::Message(parsed));
                                 }
                             }
@@ -139,7 +139,7 @@ pub async fn connect_chat(
                                 let sent = pending_for_read.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
                                 if let Some(sent) = sent {
                                     let mut echo = parse_own_message(line, &sent, self_name.as_deref());
-                                    echo.channel = channel_for_read.clone();
+                                    echo.channel.clone_from(&channel_for_read);
                                     let _ = events.send(ChatEvent::Message(echo));
                                 }
                             }
@@ -147,7 +147,7 @@ pub async fn connect_chat(
                                 // Twitch refused our last message (slow mode, subs
                                 // only, ban, unverified account...): no USERSTATE
                                 // will come, so drop its echo and show the reason.
-                                info!("[Chat] Notice: {}", line);
+                                info!("[Chat] Notice: {line}");
                                 // Only a `msg_*` notice is a refusal. Room-mode
                                 // announcements must not eat a pending echo. Read
                                 // before parsing the text: a notice we cannot render
@@ -157,32 +157,32 @@ pub async fn connect_chat(
                                     pending_for_read.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
                                 }
                                 if let Some(mut notice) = parse_notice(line) {
-                                    notice.channel = channel_for_read.clone();
+                                    notice.channel.clone_from(&channel_for_read);
                                     let _ = events.send(ChatEvent::Notice(notice));
                                 }
                             }
                             "CLEARMSG" | "CLEARCHAT" => {
                                 if let Some(mut clear) = parse_clear(line) {
-                                    clear.channel = channel_for_read.clone();
+                                    clear.channel.clone_from(&channel_for_read);
                                     let _ = events.send(ChatEvent::Clear(clear));
                                 }
                             }
                             "USERNOTICE" => {
                                 // Handle user notices (subs, raids, etc.)
-                                info!("[Chat] UserNotice: {}", line);
+                                info!("[Chat] UserNotice: {line}");
                             }
                             _ => {}
                         }
                     }
                 }
                 Err(e) => {
-                    error!("[Chat] Read error: {}", e);
+                    error!("[Chat] Read error: {e}");
                     break;
                 }
                 _ => {}
             }
         }
-        info!("[Chat] Read loop ended for #{}", channel_clone);
+        info!("[Chat] Read loop ended for #{channel_clone}");
         // Sent once: the UI takes each one as a fresh disconnect.
         let _ = events.send(ChatEvent::Disconnected(channel_clone.clone()));
     });
@@ -203,9 +203,9 @@ pub async fn connect_chat(
                     match msg {
                         Some(out) => {
                             let irc_msg = format_privmsg(&channel_for_write, &out);
-                            info!("[Chat] Sending message: {}", irc_msg);
+                            info!("[Chat] Sending message: {irc_msg}");
                             match write.send(Message::Text(irc_msg.into())).await {
-                                Ok(_) => {
+                                Ok(()) => {
                                     info!("[Chat] Message sent successfully");
                                     if echoes_back(&out.text) {
                                         let mut pending = pending_echo.lock().unwrap_or_else(PoisonError::into_inner);
@@ -217,7 +217,7 @@ pub async fn connect_chat(
                                     }
                                 }
                                 Err(e) => {
-                                    error!("[Chat] Failed to send message: {}", e);
+                                    error!("[Chat] Failed to send message: {e}");
                                     break;
                                 }
                             }
@@ -227,7 +227,7 @@ pub async fn connect_chat(
                 }
             }
         }
-        info!("[Chat] Write loop ended for #{}", channel_for_write);
+        info!("[Chat] Write loop ended for #{channel_for_write}");
     });
 
     Ok(ChatConnection { sender: tx, read_task, write_task })
@@ -347,7 +347,7 @@ fn parse_reply(tags: &str) -> Option<ReplyParent> {
 // points from the start of the original text.
 fn strip_reply_mention(message: &str, emotes: &mut Vec<EmoteRange>, parent_login: &str) -> String {
     if parent_login.is_empty() { return message.to_string(); }
-    let prefix = format!("@{} ", parent_login);
+    let prefix = format!("@{parent_login} ");
     let matches = message.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(&prefix));
     let rest = if matches { &message[prefix.len()..] } else { "" };
     if rest.trim().is_empty() { return message.to_string(); }
@@ -400,8 +400,7 @@ fn parse_own_message(userstate: &str, sent: &OutgoingMessage, fallback_name: Opt
 
     let id = irc_tag(tags, "id")
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("self-{}", ECHO_SEQ.fetch_add(1, Ordering::Relaxed)));
+        .map_or_else(|| format!("self-{}", ECHO_SEQ.fetch_add(1, Ordering::Relaxed)), str::to_string);
 
     let mut emotes = Vec::new();
     let message = match &sent.reply {
@@ -415,7 +414,7 @@ fn parse_own_message(userstate: &str, sent: &OutgoingMessage, fallback_name: Opt
         login,
         user_id: String::new(),
         message,
-        color: irc_tag(tags, "color").filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        color: irc_tag(tags, "color").filter(|s| !s.is_empty()).map(ToString::to_string),
         badges: parse_badges(tags),
         emotes,
         reply: sent.reply.clone(),
@@ -435,11 +434,10 @@ fn parse_irc_message(text: &str) -> Option<ChatMessage> {
     let login = irc_source_login(head).to_lowercase();
     let user = irc_tag(tags_part, "display-name")
         .filter(|s| !s.is_empty())
-        .map(unescape_tag)
-        .unwrap_or_else(|| if login.is_empty() { "Unknown".to_string() } else { login.clone() });
+        .map_or_else(|| if login.is_empty() { "Unknown".to_string() } else { login.clone() }, unescape_tag);
     let color = irc_tag(tags_part, "color")
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+        .map(ToString::to_string);
 
     let badges = parse_badges(tags_part);
 

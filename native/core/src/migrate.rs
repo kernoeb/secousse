@@ -22,6 +22,7 @@ fn read(file: &Path) -> Option<Map<String, Value>> {
 }
 
 /// The Tauri app's device id, if it left one.
+#[must_use]
 pub fn tauri_device_id() -> Option<String> {
     let id = read(&settings_file())?.get("device_id")?.as_str()?.trim().to_owned();
     (id.len() == 32).then_some(id)

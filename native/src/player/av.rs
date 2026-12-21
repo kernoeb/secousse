@@ -1,4 +1,4 @@
-//! The picture and the sound, through AVFoundation. The bindings mark most of
+//! The picture and the sound, through `AVFoundation`. The bindings mark most of
 //! Apple's calls `unsafe`: they all sit here, and the compiler refuses them
 //! anywhere else in the workspace.
 #![allow(unsafe_code)]
@@ -83,7 +83,7 @@ impl Format {
     }
 }
 
-/// The object a CoreMedia `Create` function made, or None if it failed.
+/// The object a `CoreMedia` `Create` function made, or None if it failed.
 ///
 /// # Safety
 ///
@@ -94,7 +94,7 @@ unsafe fn owned<T: Type>(status: i32, out: *mut T) -> Option<CFRetained<T>> {
     Some(unsafe { CFRetained::from_raw(out) })
 }
 
-/// The frames' bytes, one after the other, in memory CoreMedia owns.
+/// The frames' bytes, one after the other, in memory `CoreMedia` owns.
 fn block(frames: &[&Frame]) -> Option<CFRetained<CMBlockBuffer>> {
     let total = frames.iter().map(|f| f.data.len()).sum();
     let mut out = ptr::null_mut();
@@ -160,7 +160,7 @@ fn mark_not_sync(buffer: &CMSampleBuffer) {
 /// The video and audio renderers on one clock.
 pub struct Output {
     /// Kept for as long as its renderer is used.
-    _layer: Retained<AVSampleBufferDisplayLayer>,
+    layer: Retained<AVSampleBufferDisplayLayer>,
     video: Retained<AVSampleBufferVideoRenderer>,
     audio: Retained<AVSampleBufferAudioRenderer>,
     clock: Retained<AVSampleBufferRenderSynchronizer>,
@@ -187,11 +187,11 @@ impl Output {
             let clock = AVSampleBufferRenderSynchronizer::new();
             clock.addRenderer(ProtocolObject::from_ref(&*video));
             clock.addRenderer(ProtocolObject::from_ref(&*audio));
-            Self { _layer: layer, video, audio, clock }
+            Self { layer, video, audio, clock }
         };
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(16.0, 9.0));
         let view = NSView::initWithFrame(NSView::alloc(main), frame);
-        view.setLayer(Some(&output._layer));
+        view.setLayer(Some(&output.layer));
         view.setWantsLayer(true);
         if std::env::var_os("SECOUSSE_MUTE").is_some() {
             output.set_muted(true);

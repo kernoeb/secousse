@@ -1,5 +1,5 @@
 //! `secousse.player` on `AVSampleBufferDisplayLayer`: our Rust code fetches
-//! and demuxes Twitch's segments, and AVFoundation decodes (VideoToolbox) and
+//! and demuxes Twitch's segments, and `AVFoundation` decodes (`VideoToolbox`) and
 //! shows them (Core Animation), audio through `AVSampleBufferAudioRenderer`,
 //! both on one `AVSampleBufferRenderSynchronizer` clock. We own the buffer,
 //! so the catch-up is ours.
@@ -101,7 +101,7 @@ impl Av {
     fn flush(&self) {
         // Held throughout: `Placer::place` enqueues under this lock, so a
         // replaced feed cannot slip a frame in after the flush.
-        let mut tl = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tl = self.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.out.flush();
         self.set_rate(0.0, Some(0.0));
         *tl = Timeline::default();
@@ -161,7 +161,7 @@ impl SbufPlayer {
             self.av.set_rate(0.0, None);
             return;
         }
-        let started = self.av.timeline.lock().unwrap_or_else(|e| e.into_inner()).started;
+        let started = self.av.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner).started;
         match self.av.vod.resume(self.av.clock(), started) {
             Some(request) => vod::start(&self.av, &self.context, request),
             None => self.load(),
@@ -171,8 +171,8 @@ impl SbufPlayer {
     /// Pins a rendition, or gives the choice back to adaptive bitrate. The
     /// feed takes the new level at its next playlist: no reload.
     fn set_quality(&self, want: JsonValue) {
-        let found = pick(&self.av.levels.lock().unwrap_or_else(|e| e.into_inner()), &want);
-        *self.av.want.lock().unwrap_or_else(|e| e.into_inner()) = want;
+        let found = pick(&self.av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &want);
+        *self.av.want.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = want;
         self.av.pinned.store(found.is_some(), Ordering::SeqCst);
         if let Some(i) = found
             && self.av.level.swap(i, Ordering::SeqCst) != i
@@ -202,7 +202,7 @@ impl SbufPlayer {
             while current() {
                 let (variants, start) = match twitch::variants(&channel) {
                     Ok(v) => {
-                        let pinned = pick(&v, &av.want.lock().unwrap_or_else(|e| e.into_inner()));
+                        let pinned = pick(&v, &av.want.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
                         av.pinned.store(pinned.is_some(), Ordering::SeqCst);
                         let start = pinned.or_else(|| quality.as_ref().and_then(|q| v.iter().position(|x| &x.name == q))).unwrap_or(0);
                         (v, start)
@@ -220,7 +220,7 @@ impl SbufPlayer {
                 context.emit("status", json!({ "text": format!("{channel} · auto ({name})") }));
                 let list: Vec<JsonValue> = variants.iter().map(|v| json!({ "name": v.name, "height": v.height })).collect();
                 context.emit("levels", json!({ "levels": list }));
-                *av.levels.lock().unwrap_or_else(|e| e.into_inner()) = variants;
+                *av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = variants;
                 if av.pinned.load(Ordering::SeqCst) || av.level.load(Ordering::SeqCst) == 0 || !current() {
                     av.level.store(start, Ordering::SeqCst);
                 }
@@ -297,7 +297,7 @@ fn parse_playlist(text: &str) -> Vec<Entry> {
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
-/// SECOUSSE_THROTTLE=<Mbit/s>:<ms added per request>:<mean seconds between
+/// `SECOUSSE_THROTTLE`=<Mbit/s>:<ms added per request>:<mean seconds between
 /// 1-3 s pauses, 0 for none>: a bad connection, for this app only.
 #[derive(Clone, Copy)]
 struct Throttle {
@@ -339,14 +339,14 @@ struct Throttled<R> {
 impl<R: std::io::Read> std::io::Read for Throttled<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let want = buf.len().min(16 * 1024);
-        let n = self.inner.read(&mut buf[..want])?;
+        let n = self.inner.read(buf.get_mut(..want).unwrap_or_default())?;
         if self.t.pause_every > 0.0 && random() < (want as f64 / self.t.bytes_per_sec) / self.t.pause_every {
             let pause = 1.0 + 2.0 * random();
             log::info!("test: connection pause {pause:.1} s");
             std::thread::sleep(Duration::from_secs_f64(pause));
         }
         let wait = {
-            let mut free = LINK_FREE_AT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut free = LINK_FREE_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let now = now_ms();
             *free = free.max(now) + n as f64 / self.t.bytes_per_sec * 1000.0;
             *free - now
@@ -364,7 +364,7 @@ fn get_once(url: &str) -> Result<(Vec<u8>, f64), twitch::Error> {
     let n = REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
     if let Some(every) = std::env::var("SECOUSSE_FAIL_EVERY").ok().and_then(|e| e.parse::<u64>().ok())
         && every > 0
-        && n % every == 0
+        && n.is_multiple_of(every)
     {
         return Err("injected failure".into());
     }
@@ -448,7 +448,7 @@ impl Placer {
     fn place(&mut self, av: &Av, current: &dyn Fn() -> bool, entry: &Entry, first_byte: f64, frames: Vec<Frame>) {
         // Checked under the lock `flush` holds: a load or a seek that bumped
         // the generation has flushed, or will flush after these frames.
-        let mut tl = av.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tl = av.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !current() {
             return;
         }
@@ -525,7 +525,7 @@ fn open(url: &str) -> Result<(Box<dyn std::io::Read + Send>, f64), twitch::Error
         let n = REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(every) = std::env::var("SECOUSSE_FAIL_EVERY").ok().and_then(|e| e.parse::<u64>().ok())
             && every > 0
-            && n % every == 0
+            && n.is_multiple_of(every)
         {
             last = Some("injected failure".into());
             log::debug!("GET failed (injected failure)");
@@ -561,7 +561,7 @@ fn open(url: &str) -> Result<(Box<dyn std::io::Read + Send>, f64), twitch::Error
 /// complete segment (not one still being encoded, whose pace is the encoder's).
 fn probe(url: &str) -> Option<f64> {
     let text = String::from_utf8_lossy(&get(url).ok()?.0).into_owned();
-    let complete = text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).last()?.to_owned();
+    let complete = text.lines().rfind(|l| !l.starts_with('#') && !l.is_empty())?.to_owned();
     let t = throttle();
     if let Some(t) = t {
         std::thread::sleep(Duration::from_millis(t.delay_ms));
@@ -604,21 +604,21 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
         match av.abr_request.swap(0, Ordering::SeqCst) {
             0 => {}
             step => {
-                let n = av.levels.lock().unwrap_or_else(|e| e.into_inner()).len();
+                let n = av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
                 let from = av.level.load(Ordering::SeqCst);
                 // `clamp` panics when min > max, as with no rendition loaded yet.
                 let to = if step > 0 { (from + 1).min(n.saturating_sub(1)) } else { from.saturating_sub(1) };
                 if n > 0 && to != from {
                     av.level.store(to, Ordering::SeqCst);
                     av.switched_at.store(now_ms() as u64, Ordering::SeqCst);
-                    let names = av.levels.lock().unwrap_or_else(|e| e.into_inner());
+                    let names = av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let name = |i: usize| names.get(i).map_or("?", |v| v.name.as_str());
                     log::info!("quality {} → {}", name(from), name(to));
                 }
             }
         }
         let playlist = {
-            let levels = av.levels.lock().unwrap_or_else(|e| e.into_inner());
+            let levels = av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(v) = levels.get(av.level.load(Ordering::SeqCst)).or(levels.first()) else { return Err("no rendition".into()) };
             v.url.clone()
         };
@@ -654,7 +654,7 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
             // stall): skip to the newest segment and restart on its keyframe.
             // Moving the clock instead freezes the picture until a keyframe.
             let buffered = {
-                let tl = av.timeline.lock().unwrap_or_else(|e| e.into_inner());
+                let tl = av.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 tl.started.then(|| tl.end - av.clock())
             };
             if buffered.is_some_and(|b| b > placer.last_segment + 2.5) {
@@ -717,25 +717,26 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
                 if !current() {
                     return Ok(());
                 }
-                if ts.is_none() && head.is_empty() && buf[0] == 0x47 && entry.map.is_none() {
+                let data = buf.get(..n).unwrap_or_default();
+                if ts.is_none() && head.is_empty() && data.first() == Some(&0x47) && entry.map.is_none() {
                     ts = Some(demux::TsStream::default());
                 }
                 if let Some(stream) = ts.as_mut() {
-                    stream.push(&buf[..n]);
+                    stream.push(data);
                     let frames = stream.take();
                     placer.update_formats(stream.seg.video.as_ref(), stream.seg.audio.as_ref());
                     if !frames.is_empty() {
                         placer.place(av, &current, entry, first_byte, frames);
                     }
                 } else if let Some(stream) = fmp4.as_mut() {
-                    stream.push(&buf[..n]);
+                    stream.push(data);
                     let frames = stream.take();
                     placer.update_formats(stream.seg.video.as_ref(), stream.seg.audio.as_ref());
                     if !frames.is_empty() {
                         placer.place(av, &current, entry, first_byte, frames);
                     }
                 } else {
-                    head.extend_from_slice(&buf[..n]);
+                    head.extend_from_slice(data);
                 }
             }
             match ts.as_mut() {
@@ -790,7 +791,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                 continue;
             }
             let (end, started, latency, behind, segment) = {
-                let tl = av.timeline.lock().unwrap_or_else(|e| e.into_inner());
+                let tl = av.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let now = av.clock();
                 let latency = tl
                     .starts
@@ -813,7 +814,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
             let ahead = end - av.clock();
             // A stall earns 0.5 s more buffer (up to 3 s more); each stall-free
             // minute gives 0.25 s back, toward the lowest latency.
-            if tick % 240 == 0 && !stalled && av.extra() > 0.0 {
+            if tick.is_multiple_of(240) && !stalled && av.extra() > 0.0 {
                 av.set_extra((av.extra() - 0.25).max(0.0));
             }
             // Adaptive bitrate. Down: the stream arrives slower than it plays.
@@ -839,7 +840,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                 (Some((t0, e0)), Some((t1, e1))) if t1 - t0 > 7.5 => Some((e1 - e0) / (t1 - t0)),
                 _ => None,
             };
-            let (level, count) = (av.level.load(Ordering::SeqCst), av.levels.lock().unwrap_or_else(|e| e.into_inner()).len());
+            let (level, count) = (av.level.load(Ordering::SeqCst), av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len());
             // At the live edge a stream never arrives faster than 1×, and the
             // waits between segments pull the average below it: only a clear
             // shortfall with the buffer under target counts.
@@ -867,7 +868,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                 last_probe_ms = now;
                 // The list can change under us (a channel switch): no indexing.
                 let found = {
-                    let levels = av.levels.lock().unwrap_or_else(|e| e.into_inner());
+                    let levels = av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     match (levels.get(level - 1), levels.get(level)) {
                         (Some(up), Some(now)) => Some((up.url.clone(), up.bandwidth as f64, now.bandwidth as f64)),
                         _ => None,
@@ -933,14 +934,14 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
             if (failed || needs_flush) && av.restart.load(Ordering::SeqCst) == 0 {
                 av.restart.store(1, Ordering::SeqCst);
             }
-            if tick % 2 == 0 {
+            if tick.is_multiple_of(2) {
                 let stats = json!({
                     "latency": latency,
                     "behindEdge": behind,
                     "cache": ahead,
                     "rate": av.rate(),
                     "stalls": stalls,
-                    "quality": av.levels.lock().unwrap_or_else(|e| e.into_inner()).get(av.level.load(Ordering::SeqCst)).map(|v| v.name.clone()),
+                    "quality": av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(av.level.load(Ordering::SeqCst)).map(|v| v.name.clone()),
                     "arrival": arrival,
                     "extra": av.extra(),
                     "failed": failed,

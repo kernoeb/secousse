@@ -1358,6 +1358,44 @@ fn reply_bar(p: Panel, r: &ReplyParent) -> View {
         )
 }
 
+/// `SECOUSSE_SPAM=<messages a second>`: fake messages into the focused
+/// channel's chat, through the same path as real ones, to stress the view
+/// (the Tauri app's `VITE_AUTOSPAM`).
+fn spam(ctx: Ctx, hub: Hub, rate: u32) {
+    const WORDS: [&str; 12] = ["gg", "lol", "trop bien", "ça", "va", "le", "stream", "incroyable", "wtf", "non", "oui", "mdr"];
+    let sent = stored(0u64);
+    let per_tick = (rate / 10).max(1);
+    set_interval(Duration::from_millis(100), move || {
+        let Some(channel) = ctx.focused() else { return };
+        let Some(tx) = EVENTS.get() else { return };
+        let emotes: Vec<String> = hub.global_third.with_untracked(|m| m.keys().take(40).cloned().collect());
+        for _ in 0..per_tick {
+            let n = sent.get() + 1;
+            sent.replace(n);
+            #[allow(clippy::cast_possible_truncation, reason = "a small index")]
+            let pick = |salt: u64, len: usize| ((n.wrapping_mul(2_654_435_761).wrapping_add(salt)) % len.max(1) as u64) as usize;
+            let mut words: Vec<String> = (0..=pick(1, 12)).map(|i| WORDS.get(pick(i as u64 + 7, WORDS.len())).copied().unwrap_or("gg").to_owned()).collect();
+            for i in 0..pick(3, 4) {
+                if let Some(e) = emotes.get(pick(i as u64 + 11, emotes.len())) {
+                    words.push(e.clone());
+                }
+            }
+            let _ = tx.send(ChatEvent::Message(ChatMessage {
+                id: format!("spam-{n}"),
+                user: format!("Spammer{}", n % 97),
+                login: format!("spammer{}", n % 97),
+                user_id: String::new(),
+                message: words.join(" "),
+                color: None,
+                badges: Vec::new(),
+                emotes: Vec::new(),
+                reply: None,
+                channel: channel.clone(),
+            }));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1494,42 +1532,4 @@ mod tests {
         assert_eq!(clock(0, 30, HourCycle::H12), "12:30 AM");
         assert_eq!(clock(12, 0, HourCycle::H11), "00:00 PM");
     }
-}
-
-/// `SECOUSSE_SPAM=<messages a second>`: fake messages into the focused
-/// channel's chat, through the same path as real ones, to stress the view
-/// (the Tauri app's `VITE_AUTOSPAM`).
-fn spam(ctx: Ctx, hub: Hub, rate: u32) {
-    const WORDS: [&str; 12] = ["gg", "lol", "trop bien", "ça", "va", "le", "stream", "incroyable", "wtf", "non", "oui", "mdr"];
-    let sent = stored(0u64);
-    let per_tick = (rate / 10).max(1);
-    set_interval(std::time::Duration::from_millis(100), move || {
-        let Some(channel) = ctx.focused() else { return };
-        let Some(tx) = EVENTS.get() else { return };
-        let emotes: Vec<String> = hub.global_third.with_untracked(|m| m.keys().take(40).cloned().collect());
-        for _ in 0..per_tick {
-            let n = sent.get() + 1;
-            sent.replace(n);
-            #[allow(clippy::cast_possible_truncation, reason = "a small index")]
-            let pick = |salt: u64, len: usize| ((n.wrapping_mul(2_654_435_761).wrapping_add(salt)) % len.max(1) as u64) as usize;
-            let mut words: Vec<String> = (0..1 + pick(1, 12)).map(|i| WORDS.get(pick(i as u64 + 7, WORDS.len())).copied().unwrap_or("gg").to_owned()).collect();
-            for i in 0..pick(3, 4) {
-                if let Some(e) = emotes.get(pick(i as u64 + 11, emotes.len())) {
-                    words.push(e.clone());
-                }
-            }
-            let _ = tx.send(ChatEvent::Message(ChatMessage {
-                id: format!("spam-{n}"),
-                user: format!("Spammer{}", n % 97),
-                login: format!("spammer{}", n % 97),
-                user_id: String::new(),
-                message: words.join(" "),
-                color: None,
-                badges: Vec::new(),
-                emotes: Vec::new(),
-                reply: None,
-                channel: channel.clone(),
-            }));
-        }
-    });
 }

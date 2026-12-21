@@ -13,7 +13,7 @@ pub struct VideoFormat {
 pub struct AudioFormat {
     pub sample_rate: u32,
     pub channels: u16,
-    /// The `esds` payload (an ES_Descriptor), CoreAudio's AAC magic cookie.
+    /// The `esds` payload (an `ES_Descriptor`), `CoreAudio`'s AAC magic cookie.
     pub cookie: Vec<u8>,
 }
 
@@ -200,7 +200,7 @@ impl TsStream {
         self.rest.extend_from_slice(bytes);
         let whole = self.rest.len() / 188 * 188;
         let packets: Vec<u8> = self.rest.drain(..whole).collect();
-        for p in packets.chunks_exact(188) {
+        for p in packets.as_chunks::<188>().0 {
             self.packet(p);
         }
     }
@@ -466,7 +466,7 @@ fn adts_frames(body: &[u8], pts: f64, seg: &mut Segment) -> f64 {
     t
 }
 
-/// An ES_Descriptor around an AudioSpecificConfig, as an `esds` box holds it.
+/// An `ES_Descriptor` around an `AudioSpecificConfig`, as an `esds` box holds it.
 /// Its lengths are single bytes: our config is 2 bytes, far below 128.
 #[allow(clippy::cast_possible_truncation)]
 fn esds_payload(asc: &[u8]) -> Vec<u8> {
@@ -479,7 +479,7 @@ fn esds_payload(asc: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    /// SECOUSSE_TEST_TS is a real Twitch MPEG-TS segment.
+    /// `SECOUSSE_TEST_TS` is a real Twitch MPEG-TS segment.
     #[test]
     fn demuxes_a_twitch_ts_segment() {
         let Ok(path) = std::env::var("SECOUSSE_TEST_TS") else { return };
@@ -506,7 +506,7 @@ mod tests {
 
 #[cfg(test)]
 mod dump {
-    /// SECOUSSE_TEST_TS → SECOUSSE_TEST_OUT as Annex B H.264, for ffmpeg to check.
+    /// `SECOUSSE_TEST_TS` → `SECOUSSE_TEST_OUT` as Annex B H.264, for ffmpeg to check.
     #[test]
     fn dump_annex_b() {
         let (Ok(path), Ok(out)) = (std::env::var("SECOUSSE_TEST_TS"), std::env::var("SECOUSSE_TEST_OUT")) else { return };
@@ -528,7 +528,7 @@ mod dump {
 
 #[cfg(test)]
 mod fmp4_stream {
-    /// SECOUSSE_TEST_INIT + SECOUSSE_TEST_FMP4: fed in 7 KB chunks, the same
+    /// `SECOUSSE_TEST_INIT` + `SECOUSSE_TEST_FMP4`: fed in 7 KB chunks, the same
     /// frames as the segment demuxed whole.
     #[test]
     fn chunked_equals_whole() {
@@ -549,7 +549,7 @@ mod fmp4_stream {
 
 #[cfg(test)]
 mod fuzz {
-    /// SECOUSSE_FUZZ_DIR holds `ts.ts`, `init.mp4` and `seg.m4s` from Twitch.
+    /// `SECOUSSE_FUZZ_DIR` holds `ts.ts`, `init.mp4` and `seg.m4s` from Twitch.
     /// Truncated and corrupted copies must never panic.
     #[test]
     fn malformed_input_never_panics() {
@@ -566,7 +566,7 @@ mod fuzz {
         };
         static WHERE: std::sync::Mutex<std::collections::BTreeMap<String, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
         std::panic::set_hook(Box::new(|info| {
-            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+            let at = info.location().map_or_default(|l| format!("{}:{}", l.file(), l.line()));
             let msg = info.payload().downcast_ref::<String>().cloned().or_else(|| info.payload().downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default();
             *WHERE.lock().unwrap().entry(format!("{at} {}", msg.chars().take(80).collect::<String>())).or_default() += 1;
         }));
@@ -582,7 +582,7 @@ mod fuzz {
             match rnd(3) {
                 0 => target.truncate(rnd(target.len())),
                 1 => {
-                    for _ in 0..1 + rnd(20) {
+                    for _ in 0..=rnd(20) {
                         let i = rnd(target.len());
                         target[i] = rnd(256) as u8;
                     }

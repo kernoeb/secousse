@@ -12,18 +12,29 @@ test("rewind in a pop-out", async () => {
   await app.waitUntil(() => app.texts().some((t, i, all) => isLogin(t) && isCount(all[i + 2] ?? "")), { timeout: 20000 });
   const texts = app.texts();
   const names = texts.filter((t, i) => isCount(texts[i + 2] ?? "") && isLogin(t)).map((n) => n.toLowerCase());
-  const [main, other] = names;
+  const [main, ...others] = names;
 
   await app.press(`id:row-${main}`);
   await app.waitFor(`id:video-${main}`);
-  await app.press(`id:pop-${other}`);
-  await app.waitUntil(() => app.windowIds().includes(`popout-${other}`), { timeout: 10000 });
-  await app.waitFor(`id:video-${other}`);
-  await app.nativeEvent(`id:video-${other}`, "playing", { playing: true });
 
-  // The rewind buttons show in the pop-out's control bar once its info has a VOD.
-  await app.hover(`id:player-${other}`);
-  await app.waitUntil(() => app.count("id:rewind-30") >= 1, { timeout: 15000 });
+  // The rewind buttons show in the pop-out's control bar once its info has a
+  // VOD. Some channels keep none: try the next one.
+  let other = "";
+  for (const ch of others.slice(0, 5)) {
+    await app.press(`id:pop-${ch}`);
+    await app.waitUntil(() => app.windowIds().includes(`popout-${ch}`), { timeout: 10000 });
+    await app.waitFor(`id:video-${ch}`);
+    await app.nativeEvent(`id:video-${ch}`, "playing", { playing: true });
+    await app.wait(1500);
+    await app.hover(`id:player-${ch}`);
+    if (app.count(`id:player-${ch} >> id:rewind-30`) > 0) {
+      other = ch;
+      break;
+    }
+    await app.window(`popout-${ch}`).pressClose();
+    await app.waitUntil(() => !app.windowIds().includes(`popout-${ch}`), { timeout: 5000 });
+  }
+  if (!other) throw new Error("no channel with a VOD");
   await app.press(`id:player-${other} >> id:rewind-30`);
   const rewind = (ch: string) => app.nativeProps(`id:video-${ch}`)?.props.rewind as { seq: number } | null;
   await app.waitUntil(() => rewind(other) != null, { timeout: 15000 });

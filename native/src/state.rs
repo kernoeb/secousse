@@ -161,7 +161,7 @@ impl Ctx {
     /// Plays one channel alone, or nothing for the browse page.
     pub fn select(self, login: Option<&str>) {
         self.prefs.update(|p| {
-            p.grid_channels = login.map(|l| vec![l.to_owned()]).unwrap_or_default();
+            p.grid_channels = login.map_or_default(|l| vec![l.to_owned()]);
             p.focused_index = 0;
         });
     }
