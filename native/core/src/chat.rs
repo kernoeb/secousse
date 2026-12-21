@@ -3,7 +3,7 @@ use log::{info, error};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 use tokio::sync::mpsc;
 
@@ -136,7 +136,7 @@ pub async fn connect_chat(
                             "USERSTATE" => {
                                 // Our own message came back as a USERSTATE, so build
                                 // the echo the frontend never receives as a PRIVMSG.
-                                let sent = pending_for_read.lock().unwrap().pop_front();
+                                let sent = pending_for_read.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
                                 if let Some(sent) = sent {
                                     let mut echo = parse_own_message(line, &sent, self_name.as_deref());
                                     echo.channel = channel_for_read.clone();
@@ -154,7 +154,7 @@ pub async fn connect_chat(
                                 // must still drop its echo, or the next accepted
                                 // message would be echoed with the refused text.
                                 if irc_tag(irc_tags(line), "msg-id").unwrap_or("").starts_with("msg_") {
-                                    pending_for_read.lock().unwrap().pop_front();
+                                    pending_for_read.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
                                 }
                                 if let Some(mut notice) = parse_notice(line) {
                                     notice.channel = channel_for_read.clone();
@@ -208,7 +208,7 @@ pub async fn connect_chat(
                                 Ok(_) => {
                                     info!("[Chat] Message sent successfully");
                                     if echoes_back(&out.text) {
-                                        let mut pending = pending_echo.lock().unwrap();
+                                        let mut pending = pending_echo.lock().unwrap_or_else(PoisonError::into_inner);
                                         // Pairing is positional, so a full queue
                                         // means we lost track. Drop everything
                                         // rather than echo the wrong text.
@@ -269,9 +269,8 @@ fn parse_notice(line: &str) -> Option<ChatNotice> {
 fn parse_badges(tags: &str) -> Vec<(String, String)> {
     let mut badges = Vec::new();
     for b in irc_tag(tags, "badges").unwrap_or("").split(',') {
-        let pair: Vec<&str> = b.split('/').collect();
-        if pair.len() == 2 {
-            badges.push((pair[0].to_string(), pair[1].to_string()));
+        if let Some((set, version)) = b.split_once('/') {
+            badges.push((set.to_string(), version.to_string()));
         }
     }
     badges
@@ -425,18 +424,15 @@ fn parse_own_message(userstate: &str, sent: &OutgoingMessage, fallback_name: Opt
 }
 
 fn parse_irc_message(text: &str) -> Option<ChatMessage> {
-    let parts: Vec<&str> = text.splitn(2, " PRIVMSG #").collect();
-    if parts.len() < 2 { return None; }
-
-    let tags_part = irc_tags(parts[0]);
-    let content_parts: Vec<&str> = parts[1].splitn(2, " :").collect();
-    if content_parts.len() < 2 { return None; }
+    let (head, rest) = text.split_once(" PRIVMSG #")?;
+    let tags_part = irc_tags(head);
+    let (_, content) = rest.split_once(" :")?;
 
     // Only the end: trimming the start would shift the emote ranges.
-    let message = content_parts[1].trim_end();
+    let message = content.trim_end();
 
     let id = irc_tag(tags_part, "id").unwrap_or("").to_string();
-    let login = irc_source_login(parts[0]).to_lowercase();
+    let login = irc_source_login(head).to_lowercase();
     let user = irc_tag(tags_part, "display-name")
         .filter(|s| !s.is_empty())
         .map(unescape_tag)
@@ -453,13 +449,10 @@ fn parse_irc_message(text: &str) -> Option<ChatMessage> {
     if !emotes_str.is_empty() {
         // IRC tag format: id1:start-end,start-end/id2:start-end (positions are 0-indexed inclusive code points)
         for emote_group in emotes_str.split('/') {
-            let group_parts: Vec<&str> = emote_group.splitn(2, ':').collect();
-            if group_parts.len() != 2 { continue; }
-            let id = group_parts[0];
-            for range in group_parts[1].split(',') {
-                let bounds: Vec<&str> = range.split('-').collect();
-                if bounds.len() != 2 { continue; }
-                if let (Ok(start), Ok(end)) = (bounds[0].parse::<usize>(), bounds[1].parse::<usize>()) {
+            let Some((id, ranges)) = emote_group.split_once(':') else { continue };
+            for range in ranges.split(',') {
+                let Some((start, end)) = range.split_once('-') else { continue };
+                if let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>()) {
                     emotes.push(EmoteRange { id: id.to_string(), start, end });
                 }
             }

@@ -214,7 +214,10 @@ impl TwitchClient {
         let Some(mut data) = gql_res.data.filter(|d| !d["user"].is_null()) else {
             return Err(anyhow::anyhow!("User not found: {:?}", gql_res.errors));
         };
-        data["user"]["collaboration"] = collaboration(&data["user"]);
+        let together = collaboration(&data["user"]);
+        if let Some(user) = data.get_mut("user").and_then(serde_json::Value::as_object_mut) {
+            user.insert("collaboration".to_owned(), together);
+        }
         Ok(data)
     }
 

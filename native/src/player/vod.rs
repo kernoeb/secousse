@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use nsh_core::JsonValue;
-use nsh_platform_macos::{ComponentContext, objc2::msg_send};
+use nsh_platform_macos::ComponentContext;
 use serde_json::json;
 
 use super::{Av, Entry, Placer, START_CUSHION, demux, get, open};
@@ -382,11 +382,7 @@ pub(super) fn tick(av: &Arc<Av>, context: &ComponentContext, t: &mut Tick) {
             t.stalled = false;
             av.set_rate(1.0, None);
         }
-        // SAFETY: the renderer's documented API.
-        let (failed, needs_flush): (bool, bool) = unsafe {
-            let s: isize = msg_send![&*av.video, status];
-            (s == 2, msg_send![&*av.video, requiresFlushToResumeDecoding])
-        };
+        let (failed, needs_flush) = (av.out.failed(), av.out.needs_flush());
         if (failed || needs_flush) && t.n - t.last_restart > 8 {
             log::warn!("rewind: decoder lost, seeking again to {position:.1} s");
             t.last_restart = t.n;
@@ -405,7 +401,7 @@ pub(super) fn tick(av: &Arc<Av>, context: &ComponentContext, t: &mut Tick) {
             "stalls": t.stalls,
             "ended": ended,
         });
-        log::info!("vod {event}");
+        log::debug!("vod {event}");
         context.emit("vod", event);
     }
 }

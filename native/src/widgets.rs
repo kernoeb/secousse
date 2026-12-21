@@ -30,12 +30,6 @@ pub fn live_dot(size: f32) -> View {
     view().size(px(size)).flex_none().rounded(px(size / 2.0)).bg(c(LIVE))
 }
 
-/// A hint shown while the pointer rests on an element.
-pub fn tip(s: impl Into<SharedString>) -> AnyElement {
-    let s: SharedString = s.into();
-    tip_fn(move || s.to_string())
-}
-
 /// A hint whose text follows the language or the app's state.
 pub fn tip_fn(s: impl Fn() -> String + 'static) -> AnyElement {
     view()

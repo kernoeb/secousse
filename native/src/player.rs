@@ -5,23 +5,17 @@
 //! so the catch-up is ours.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dispatch2::DispatchQueue;
 use nsh_core::JsonValue;
 use nsh_platform_macos::{
     ComponentContext, Components, NativeComponent,
-    objc2::{
-        encode::{Encode, Encoding, RefEncode},
-        msg_send,
-        rc::{Allocated, Retained},
-        runtime::{AnyClass, AnyObject},
-    },
+    objc2::{MainThreadMarker, rc::Retained},
     objc2_app_kit::NSView,
-    objc2_foundation::{NSPoint, NSRect, NSSize},
 };
 use serde_json::json;
 
@@ -29,227 +23,8 @@ use crate::demux::{self, AudioFormat, Frame, VideoFormat};
 use crate::time::now_ms;
 use crate::twitch;
 
+mod av;
 mod vod;
-
-type CFRef = *const c_void;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct CMTime {
-    value: i64,
-    timescale: i32,
-    flags: u32,
-    epoch: i64,
-}
-
-// SAFETY: CoreMedia's CMTime.
-unsafe impl Encode for CMTime {
-    const ENCODING: Encoding =
-        Encoding::Struct("?", &[i64::ENCODING, i32::ENCODING, u32::ENCODING, i64::ENCODING]);
-}
-
-impl CMTime {
-    fn at(s: f64) -> Self {
-        Self { value: (s * 90_000.0).round() as i64, timescale: 90_000, flags: 1, epoch: 0 }
-    }
-    fn secs(self) -> f64 {
-        self.value as f64 / f64::from(self.timescale.max(1))
-    }
-}
-
-#[repr(C)]
-struct CMSampleTimingInfo {
-    duration: CMTime,
-    pts: CMTime,
-    dts: CMTime,
-}
-
-#[repr(C)]
-struct AudioStreamBasicDescription {
-    sample_rate: f64,
-    format_id: u32,
-    format_flags: u32,
-    bytes_per_packet: u32,
-    frames_per_packet: u32,
-    bytes_per_frame: u32,
-    channels_per_frame: u32,
-    bits_per_channel: u32,
-    reserved: u32,
-}
-
-/// A CMSampleBufferRef, for `enqueueSampleBuffer:`.
-#[repr(transparent)]
-#[derive(Clone, Copy)]
-struct SampleBuffer(CFRef);
-
-// SAFETY: a pointer to CoreMedia's opaque sample buffer struct.
-unsafe impl Encode for SampleBuffer {
-    const ENCODING: Encoding = Encoding::Pointer(&Encoding::Struct("opaqueCMSampleBuffer", &[]));
-}
-// SAFETY: a pointer to the pointer above, as Objective-C encodes `CMSampleBufferRef *`.
-unsafe impl RefEncode for SampleBuffer {
-    const ENCODING_REF: Encoding = Encoding::Pointer(&<Self as Encode>::ENCODING);
-}
-
-#[link(name = "CoreMedia", kind = "framework")]
-unsafe extern "C" {
-    fn CMVideoFormatDescriptionCreateFromH264ParameterSets(
-        alloc: CFRef,
-        count: usize,
-        pointers: *const *const u8,
-        sizes: *const usize,
-        nal_header_length: i32,
-        out: *mut CFRef,
-    ) -> i32;
-    fn CMAudioFormatDescriptionCreate(
-        alloc: CFRef,
-        asbd: *const AudioStreamBasicDescription,
-        layout_size: usize,
-        layout: *const c_void,
-        cookie_size: usize,
-        cookie: *const c_void,
-        extensions: CFRef,
-        out: *mut CFRef,
-    ) -> i32;
-    fn CMBlockBufferCreateWithMemoryBlock(
-        alloc: CFRef,
-        block: *mut c_void,
-        length: usize,
-        block_allocator: CFRef,
-        source: *const c_void,
-        offset: usize,
-        data_length: usize,
-        flags: u32,
-        out: *mut CFRef,
-    ) -> i32;
-    fn CMBlockBufferReplaceDataBytes(src: *const c_void, dest: CFRef, offset: usize, length: usize) -> i32;
-    fn CMSampleBufferCreateReady(
-        alloc: CFRef,
-        data: CFRef,
-        format: CFRef,
-        samples: isize,
-        timing_entries: isize,
-        timing: *const CMSampleTimingInfo,
-        size_entries: isize,
-        sizes: *const usize,
-        out: *mut CFRef,
-    ) -> i32;
-    fn CMSampleBufferGetSampleAttachmentsArray(buffer: CFRef, create: u8) -> CFRef;
-    static kCMSampleAttachmentKey_NotSync: CFRef;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFRelease(r: CFRef);
-    fn CFArrayGetValueAtIndex(array: CFRef, index: isize) -> CFRef;
-    fn CFDictionarySetValue(dict: CFRef, key: CFRef, value: CFRef);
-    static kCFBooleanTrue: CFRef;
-}
-
-/// A CoreFoundation object we own, released on drop.
-struct Cf(CFRef);
-// SAFETY: format descriptions and sample buffers are immutable and thread-safe.
-unsafe impl Send for Cf {}
-// SAFETY: as above, shared references only read them.
-unsafe impl Sync for Cf {}
-impl Drop for Cf {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: we own one reference.
-            unsafe { CFRelease(self.0) };
-        }
-    }
-}
-
-fn video_format(f: &VideoFormat) -> Option<Cf> {
-    let ptrs = [f.sps.as_ptr(), f.pps.as_ptr()];
-    let sizes = [f.sps.len(), f.pps.len()];
-    let mut out = std::ptr::null();
-    // SAFETY: two parameter sets, 4-byte NAL lengths in the samples.
-    let status = unsafe {
-        CMVideoFormatDescriptionCreateFromH264ParameterSets(std::ptr::null(), 2, ptrs.as_ptr(), sizes.as_ptr(), 4, &mut out)
-    };
-    (status == 0).then_some(Cf(out))
-}
-
-fn audio_format(f: &AudioFormat) -> Option<Cf> {
-    let asbd = AudioStreamBasicDescription {
-        sample_rate: f64::from(f.sample_rate),
-        format_id: u32::from_be_bytes(*b"aac "),
-        format_flags: 0,
-        bytes_per_packet: 0,
-        frames_per_packet: 1024,
-        bytes_per_frame: 0,
-        channels_per_frame: u32::from(f.channels),
-        bits_per_channel: 0,
-        reserved: 0,
-    };
-    let mut out = std::ptr::null();
-    // SAFETY: the ES_Descriptor is AAC's magic cookie.
-    let status = unsafe {
-        CMAudioFormatDescriptionCreate(
-            std::ptr::null(),
-            &asbd,
-            0,
-            std::ptr::null(),
-            f.cookie.len(),
-            f.cookie.as_ptr().cast(),
-            std::ptr::null(),
-            &mut out,
-        )
-    };
-    (status == 0).then_some(Cf(out))
-}
-
-/// One sample buffer holding `frames` (all of one kind), timed on our clock.
-fn sample_buffer(frames: &[&Frame], format: &Cf, shift: f64) -> Option<Cf> {
-    let total: usize = frames.iter().map(|f| f.data.len()).sum();
-    let mut block = std::ptr::null();
-    // SAFETY: CoreMedia allocates `total` bytes, then we copy the frames in.
-    unsafe {
-        if CMBlockBufferCreateWithMemoryBlock(std::ptr::null(), std::ptr::null_mut(), total, std::ptr::null(), std::ptr::null(), 0, total, 1, &mut block) != 0 {
-            return None;
-        }
-        let block = Cf(block);
-        let mut at = 0;
-        for f in frames {
-            CMBlockBufferReplaceDataBytes(f.data.as_ptr().cast(), block.0, at, f.data.len());
-            at += f.data.len();
-        }
-        let timing: Vec<CMSampleTimingInfo> = frames
-            .iter()
-            .map(|f| CMSampleTimingInfo {
-                duration: CMTime::at(f.duration),
-                pts: CMTime::at(f.pts + shift),
-                dts: CMTime::at(f.dts + shift),
-            })
-            .collect();
-        let sizes: Vec<usize> = frames.iter().map(|f| f.data.len()).collect();
-        let mut out = std::ptr::null();
-        if CMSampleBufferCreateReady(
-            std::ptr::null(),
-            block.0,
-            format.0,
-            isize::try_from(frames.len()).ok()?,
-            isize::try_from(timing.len()).ok()?,
-            timing.as_ptr(),
-            isize::try_from(sizes.len()).ok()?,
-            sizes.as_ptr(),
-            &mut out,
-        ) != 0
-        {
-            return None;
-        }
-        let buffer = Cf(out);
-        if frames.len() == 1 && frames[0].video && !frames[0].sync {
-            let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer.0, 1);
-            if !attachments.is_null() {
-                CFDictionarySetValue(CFArrayGetValueAtIndex(attachments, 0), kCMSampleAttachmentKey_NotSync, kCFBooleanTrue);
-            }
-        }
-        Some(buffer)
-    }
-}
 
 /// Where each segment starts on our clock, for the latency.
 #[derive(Default)]
@@ -271,12 +46,9 @@ struct Timeline {
 /// Seconds buffered before playback starts or resumes.
 const START_CUSHION: f64 = 1.0;
 
-/// The AVFoundation objects; enqueue and rate calls are thread-safe.
+/// A player's state, shared by its threads.
 struct Av {
-    layer: Retained<AnyObject>,
-    video: Retained<AnyObject>,
-    audio: Retained<AnyObject>,
-    sync: Retained<AnyObject>,
+    out: av::Output,
     timeline: Mutex<Timeline>,
     alive: AtomicBool,
     generation: AtomicU64,
@@ -313,83 +85,37 @@ impl Av {
     }
 }
 
-// SAFETY: AVSampleBuffer renderers and the synchronizer may be used from any thread.
-unsafe impl Send for Av {}
-// SAFETY: as above; the Rust state in it is behind atomics and mutexes.
-unsafe impl Sync for Av {}
-
 impl Av {
-    fn enqueue(&self, renderer: &AnyObject, buffer: &Cf) {
-        // SAFETY: a valid sample buffer; renderers retain what they keep.
-        unsafe { let _: () = msg_send![renderer, enqueueSampleBuffer: SampleBuffer(buffer.0)]; }
-    }
-
     fn clock(&self) -> f64 {
-        // SAFETY: the synchronizer's documented API.
-        let t: CMTime = unsafe { msg_send![&*self.sync, currentTime] };
-        t.secs()
+        self.out.clock()
     }
 
     fn rate(&self) -> f32 {
-        // SAFETY: as above.
-        unsafe { msg_send![&*self.sync, rate] }
+        self.out.rate()
     }
 
     fn set_rate(&self, rate: f32, at: Option<f64>) {
-        // SAFETY: as above.
-        unsafe {
-            match at {
-                Some(t) => {
-                    let _: () = msg_send![&*self.sync, setRate: rate, time: CMTime::at(t)];
-                }
-                None => {
-                    let _: () = msg_send![&*self.sync, setRate: rate];
-                }
-            }
-        }
+        self.out.set_rate(rate, at);
     }
 
     fn flush(&self) {
         // Held throughout: `Placer::place` enqueues under this lock, so a
         // replaced feed cannot slip a frame in after the flush.
         let mut tl = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: renderers' documented API.
-        unsafe {
-            let _: () = msg_send![&*self.video, flush];
-            let _: () = msg_send![&*self.audio, flush];
-        }
+        self.out.flush();
         self.set_rate(0.0, Some(0.0));
         *tl = Timeline::default();
     }
 }
 
 struct SbufPlayer {
-    view: Retained<AnyObject>,
+    view: Retained<NSView>,
     av: Arc<Av>,
     context: ComponentContext,
     channel: Option<String>,
 }
 
 pub const NAME: &str = "secousse.player";
-
-unsafe extern "C" {
-    static _dispatch_main_q: u8;
-    fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: unsafe extern "C" fn(*mut c_void));
-}
-
-type Job = Box<dyn FnOnce() + Send>;
-
-/// Runs `f` on the main thread, later.
-fn on_main(f: impl FnOnce() + Send + 'static) {
-    unsafe extern "C" fn run(ctx: *mut c_void) {
-        // SAFETY: made below, run once.
-        let job = unsafe { Box::from_raw(ctx.cast::<Job>()) };
-        job();
-    }
-    let job: Box<Job> = Box::new(Box::new(f));
-    // SAFETY: the main queue runs `run` once, which frees the job.
-    unsafe { dispatch_async_f((&raw const _dispatch_main_q).cast(), Box::into_raw(job).cast(), run) };
-}
 
 pub fn register(components: &Components) {
     components.register(
@@ -400,38 +126,11 @@ pub fn register(components: &Components) {
 
 impl SbufPlayer {
     fn new(context: ComponentContext) -> Self {
-        let class = |name: &std::ffi::CStr| AnyClass::get(name).expect("AVFoundation");
-        // SAFETY: AppKit and AVFoundation's documented API, on the main thread.
-        let (view, layer, video, audio, sync) = unsafe {
-            let layer: Retained<AnyObject> = msg_send![class(c"AVSampleBufferDisplayLayer"), new];
-            let video: Retained<AnyObject> = msg_send![&*layer, sampleBufferRenderer];
-            let audio: Retained<AnyObject> = msg_send![class(c"AVSampleBufferAudioRenderer"), new];
-            if std::env::var_os("SECOUSSE_MUTE").is_some() {
-                let _: () = msg_send![&*audio, setMuted: true];
-            }
-            // Keep sound locked to the picture during the 1.05× catch-up.
-            let algorithm = nsh_platform_macos::objc2_foundation::NSString::from_str("TimeDomain");
-            let _: () = msg_send![&*audio, setAudioTimePitchAlgorithm: &*algorithm];
-            let sync: Retained<AnyObject> = msg_send![class(c"AVSampleBufferRenderSynchronizer"), new];
-            let _: () = msg_send![&*sync, addRenderer: &*video];
-            let _: () = msg_send![&*sync, addRenderer: &*audio];
-            let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(16.0, 9.0));
-            let view: Allocated<AnyObject> = msg_send![class(c"NSView"), alloc];
-            let view: Retained<AnyObject> = msg_send![view, initWithFrame: frame];
-            if let Ok(filter) = std::env::var("SECOUSSE_FILTER") {
-                let f = nsh_platform_macos::objc2_foundation::NSString::from_str(&filter);
-                let _: () = msg_send![&*layer, setMinificationFilter: &*f];
-                let _: () = msg_send![&*layer, setMagnificationFilter: &*f];
-            }
-            let _: () = msg_send![&*view, setLayer: &*layer];
-            let _: () = msg_send![&*view, setWantsLayer: true];
-            (view, layer, video, audio, sync)
-        };
+        #[allow(clippy::expect_used, reason = "NSH makes every native view on the main thread")]
+        let main = MainThreadMarker::new().expect("a view is made on the main thread");
+        let (out, view) = av::Output::new(main);
         let av = Arc::new(Av {
-            layer,
-            video,
-            audio,
-            sync,
+            out,
             timeline: Mutex::default(),
             alive: AtomicBool::new(true),
             generation: AtomicU64::new(0),
@@ -517,7 +216,8 @@ impl SbufPlayer {
                     }
                 };
                 wait = Duration::from_secs(2);
-                context.emit("status", json!({ "text": format!("{channel} · auto ({})", variants[start].name) }));
+                let name = variants.get(start).map_or("", |v| &v.name);
+                context.emit("status", json!({ "text": format!("{channel} · auto ({name})") }));
                 let list: Vec<JsonValue> = variants.iter().map(|v| json!({ "name": v.name, "height": v.height })).collect();
                 context.emit("levels", json!({ "levels": list }));
                 *av.levels.lock().unwrap_or_else(|e| e.into_inner()) = variants;
@@ -709,7 +409,7 @@ fn get(url: &str) -> Result<(Vec<u8>, f64), twitch::Error> {
 struct Placer {
     ours: f64,
     offset: Option<f64>,
-    formats: (Option<(VideoFormat, Cf)>, Option<(AudioFormat, Cf)>),
+    formats: (Option<(VideoFormat, av::Format)>, Option<(AudioFormat, av::Format)>),
     /// This segment's shift, once its first video frame is known.
     shift: Option<f64>,
     /// Audio that arrived before this segment's first video frame.
@@ -735,12 +435,12 @@ impl Placer {
         if let Some(v) = video
             && self.formats.0.as_ref().is_none_or(|(old, _)| old != v)
         {
-            self.formats.0 = video_format(v).map(|cf| (v.clone(), cf));
+            self.formats.0 = av::Format::video(v).map(|f| (v.clone(), f));
         }
         if let Some(a) = audio
             && self.formats.1.as_ref().is_none_or(|(old, _)| old != a)
         {
-            self.formats.1 = audio_format(a).map(|cf| (a.clone(), cf));
+            self.formats.1 = av::Format::audio(a).map(|f| (a.clone(), f));
         }
     }
 
@@ -784,9 +484,7 @@ impl Placer {
         let shift = self.shift.unwrap_or(0.0);
         if let Some((_, fmt)) = &self.formats.0 {
             for f in &video {
-                if let Some(b) = sample_buffer(&[f], fmt, shift) {
-                    av.enqueue(&av.video, &b);
-                }
+                av.out.show(f, fmt, shift);
             }
         }
         let mut audio_now = std::mem::take(&mut self.held_audio);
@@ -795,9 +493,7 @@ impl Placer {
             && !audio_now.is_empty()
         {
             let refs: Vec<&Frame> = audio_now.iter().collect();
-            if let Some(b) = sample_buffer(&refs, fmt, shift) {
-                av.enqueue(&av.audio, &b);
-            }
+            av.out.play(&refs, fmt, shift);
         }
         if let Some(end) = video.iter().map(|f| f.dts + f.duration).reduce(f64::max) {
             self.ours = self.ours.max(end + shift);
@@ -1233,12 +929,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                     av.set_rate(want, None);
                 }
             }
-            // SAFETY: the renderer's documented API.
-            let (status, failed, needs_flush): (isize, bool, bool) = unsafe {
-                let s: isize = msg_send![&*av.video, status];
-                let f: bool = msg_send![&*av.video, requiresFlushToResumeDecoding];
-                (s, s == 2, f)
-            };
+            let (failed, needs_flush) = (av.out.failed(), av.out.needs_flush());
             if (failed || needs_flush) && av.restart.load(Ordering::SeqCst) == 0 {
                 av.restart.store(1, Ordering::SeqCst);
             }
@@ -1252,22 +943,14 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                     "quality": av.levels.lock().unwrap_or_else(|e| e.into_inner()).get(av.level.load(Ordering::SeqCst)).map(|v| v.name.clone()),
                     "arrival": arrival,
                     "extra": av.extra(),
-                    "videoStatus": status,
                     "failed": failed,
                     "needsFlush": needs_flush,
                 });
                 // Several lines a second per stream: at info they would fill the log.
                 log::debug!("stats {stats}");
                 context.emit("stats", stats);
-                if failed {
-                    // SAFETY: the renderer's documented API.
-                    unsafe {
-                        let e: Option<Retained<AnyObject>> = msg_send![&*av.video, error];
-                        if let Some(e) = e {
-                            let d: Retained<nsh_platform_macos::objc2_foundation::NSString> = msg_send![&*e, localizedDescription];
-                            log::warn!("video renderer failed: {d}");
-                        }
-                    }
+                if failed && let Some(e) = av.out.error() {
+                    log::warn!("video renderer failed: {e}");
                 }
             }
         }
@@ -1276,8 +959,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
 
 impl NativeComponent for SbufPlayer {
     fn view(&self) -> Retained<NSView> {
-        // SAFETY: `new` made an NSView.
-        unsafe { Retained::cast_unchecked(self.view.clone()) }
+        self.view.clone()
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
@@ -1292,14 +974,12 @@ impl NativeComponent for SbufPlayer {
         match name {
             "muted" => {
                 let on = value.and_then(JsonValue::as_bool).unwrap_or(false);
-                // SAFETY: the audio renderer's documented API.
-                unsafe { let _: () = msg_send![&*self.av.audio, setMuted: on]; }
+                self.av.out.set_muted(on);
             }
             "volume" => {
                 #[allow(clippy::cast_possible_truncation, reason = "a volume from 0 to 1")]
                 let v = value.and_then(JsonValue::as_f64).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
-                // SAFETY: as above.
-                unsafe { let _: () = msg_send![&*self.av.audio, setVolume: v]; }
+                self.av.out.set_volume(v);
             }
             "paused" => self.set_paused(value.and_then(JsonValue::as_bool).unwrap_or(false)),
             "quality" => self.set_quality(value.cloned().unwrap_or(JsonValue::Null)),
@@ -1333,7 +1013,7 @@ impl Drop for SbufPlayer {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            on_main(move || drop(av));
+            DispatchQueue::main().exec_async(move || drop(av));
         });
     }
 }
