@@ -16,11 +16,13 @@ const MAX_COLUMNS: f32 = 4.0;
 
 pub fn browse(ctx: Ctx) -> Scroll {
     let width = signal(0.0_f32);
-    let card_w = move || {
+    // The cards are made once and only follow this: rebuilding them on each
+    // width change (a sliding sidebar) reloaded every thumbnail.
+    let card_w = computed(move || {
         let w = width.get();
         let cols = ((w + GAP) / (MIN_CARD_W + GAP)).floor().clamp(1.0, MAX_COLUMNS);
         ((w - GAP * (cols - 1.0)) / cols).floor().max(MIN_CARD_W)
-    };
+    });
     let body = dynamic(move || {
         if ctx.top_loading.get() {
             return view().h(px(256.0)).items_center().justify_center().child(tl("browse.loading", 14.0, MUTED));
@@ -36,8 +38,7 @@ pub fn browse(ctx: Ctx) -> Scroll {
                 .child(tl("browse.empty", 14.0, MUTED))
                 .child(retry(ctx));
         }
-        let w = card_w();
-        view().flex_row().flex_wrap().gap(px(GAP)).children(list.iter().map(move |s| card(ctx, s, w)).collect::<Vec<_>>())
+        view().flex_row().flex_wrap().gap(px(GAP)).children(list.iter().map(move |s| card(ctx, s, card_w)).collect::<Vec<_>>())
     });
     scroll().flex_1().bg(c(BASE)).child(
         view()
@@ -57,23 +58,24 @@ pub fn browse(ctx: Ctx) -> Scroll {
     )
 }
 
-fn card(ctx: Ctx, ch: &Channel, card_w: f32) -> View {
+fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
     let s = ch.stream.clone().unwrap_or_default();
     let login = ch.login.clone();
-    let thumb_h = card_w * 9.0 / 16.0;
+    let w = move || px(card_w.get());
+    let thumb_h = move || px(card_w.get() * 9.0 / 16.0);
     let hovered = signal(false);
     let (viewer_count, game) = (s.viewers, s.game.clone());
     let button = view()
-        .w(px(card_w))
+        .w(w)
         .cursor(Cursor::Pointer)
         .tooltip(tip_fn(move || play_hint(ctx)))
         .on_press(move |e: &PressEvent| play_or_add(ctx, &login, e))
         .child(
             view()
-                .w(px(card_w))
-                .h(px(thumb_h))
+                .w(w)
+                .h(thumb_h)
                 .bg(c(BASE))
-                .child((!s.preview.is_empty()).then(|| image(s.preview.clone()).w(px(card_w)).h(px(thumb_h))))
+                .child((!s.preview.is_empty()).then(|| image(s.preview.clone()).w(w).h(thumb_h)))
                 .child(
                     view()
                         .absolute()
@@ -122,7 +124,7 @@ fn card(ctx: Ctx, ch: &Channel, card_w: f32) -> View {
         );
     view()
         .test_id(&format!("card-{}", ch.login))
-        .w(px(card_w))
+        .w(w)
         .rounded(px(8.0))
         .overflow_hidden()
         .bg(move || c(if hovered.get() { SURFACE_ALT } else { SURFACE }))
