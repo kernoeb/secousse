@@ -13,6 +13,8 @@ use crate::widgets::{Actions, avatar, channel_actions, play_hint, play_or_add, t
 const MIN_CARD_W: f32 = 180.0;
 const GAP: f32 = 16.0;
 const MAX_COLUMNS: f32 = 4.0;
+/// The width Twitch sends thumbnails at (`previewImageURL(width: 440)`).
+const THUMB_W: f32 = 440.0;
 
 pub fn browse(ctx: Ctx) -> Scroll {
     let width = signal(0.0_f32);
@@ -75,7 +77,20 @@ fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
                 .w(w)
                 .h(thumb_h)
                 .bg(c(BASE))
-                .child((!s.preview.is_empty()).then(|| image(s.preview.clone()).w(w).h(thumb_h)))
+                .overflow_hidden()
+                // Drawn at the thumbnail's own size and scaled: a view that
+                // grows makes NSH decode the picture again, which flickered
+                // all the cards while the sidebar slid.
+                .child((!s.preview.is_empty()).then(|| {
+                    image(s.preview.clone())
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(px(THUMB_W))
+                        .h(px(THUMB_W * 9.0 / 16.0))
+                        .transform_origin(nsh_core::TransformOrigin { x: px(0.0).into(), y: px(0.0).into(), z: Points(0.0) })
+                        .scale(move || card_w.get() / THUMB_W)
+                }))
                 .child(
                     view()
                         .absolute()

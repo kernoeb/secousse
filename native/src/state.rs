@@ -336,7 +336,7 @@ impl Ctx {
         self.spawn(async move {
             let waiting = secousse_core::spawn(secousse_core::auth::catch_token());
             // The server listens before the browser comes back to it.
-            open_url(secousse_core::auth::authorize_url());
+            drop(open_url(secousse_core::auth::authorize_url()));
             match waiting.await {
                 Ok(Ok(token)) => {
                     secousse_core::set_token(Some(token));
