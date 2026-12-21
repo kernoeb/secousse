@@ -62,6 +62,15 @@ pub fn App() -> impl IntoElement {
                     .into_element()
             }
         });
+        // As the Tauri app, the chat stays in fullscreen, and its open button
+        // hides once the pointer rests.
+        let idle = controls::Idle::new();
+        let chat = chat::Source {
+            channel: computed(move || ctx.focused()),
+            subscriber: chat::MAIN.to_owned(),
+            shown: chat::Shown::Saved(ctx),
+            open_button: Some(computed(move || idle.active.get())),
+        };
         view()
             .flex_1()
             .bg(c(BASE))
@@ -72,9 +81,12 @@ pub fn App() -> impl IntoElement {
                     .flex_1()
                     .flex_row()
                     .min_h(px(0.0))
+                    .test_id("stage")
+                    .on_mouse_move(move |_: &MouseEvent| idle.mark())
+                    .on_mouse_leave(move |_: &MouseEvent| idle.reset())
                     .child(dynamic(move || (!full.get()).then(|| sidebar::sidebar(ctx))))
                     .child(view().flex_1().min_w(px(0.0)).child(main))
-                    .child(dynamic(move || (!full.get()).then(|| chat::panel(ctx, hub)))),
+                    .child(chat::panel(ctx, hub, chat)),
             )
     };
     on_key("escape", move |_: &str| full.set(false));
@@ -94,5 +106,5 @@ pub fn App() -> impl IntoElement {
         .open(shown)
         .on_open_change(move |change| shown.set(change.open))
         .content(content);
-    view().child(main).child(popout::windows(ctx))
+    view().child(main).child(popout::windows(ctx, hub))
 }

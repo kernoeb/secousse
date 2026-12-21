@@ -1,5 +1,5 @@
-//! The chat of the focused channel, on the right, as the Tauri app's
-//! `Chat.tsx` and `useChat.ts`.
+//! A channel's chat, on the right, as the Tauri app's `Chat.tsx` and
+//! `useChat.ts`: the main window's focused channel, or a pop-out's own.
 //!
 //! One loop takes every chat event from `core` and files it by channel, so a
 //! pop-out and the main window can show the same channel from one connection.
@@ -38,7 +38,7 @@ const NO_COLOR: u32 = 0xff_82_80;
 /// `leading-tight` of 13-point text.
 const LINE_HEIGHT: f32 = 16.25;
 /// The subscriber id of the main window.
-const MAIN: &str = "main";
+pub const MAIN: &str = "main";
 
 /// Why a message shows greyed out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,17 +161,27 @@ pub struct ChannelSets {
     badges: HashMap<String, String>,
 }
 
+/// What one subscriber shows.
+#[derive(Clone, PartialEq)]
+struct Joined {
+    channel: String,
+    /// Joined logged in: an anonymous connection cannot send.
+    logged_in: bool,
+    /// The panel that joined it, as a panel may be built anew.
+    panel: u64,
+}
+
 #[derive(Clone, Copy)]
 pub struct Hub {
     /// Newest first: row 0 of the inverted list is at the bottom.
     pub lines: Signal<HashMap<String, VecDeque<Rc<Line>>>>,
     pub connected: Signal<HashMap<String, bool>>,
     seen: Stored<HashMap<String, Seen>>,
-    /// The channels a view shows: only they reconnect.
-    wanted: Stored<HashSet<String>>,
-    /// The main window's channel, and whether it was joined logged in. Kept
-    /// here, not in the panel, which leaving fullscreen makes anew.
-    joined: Stored<Option<(String, bool)>>,
+    /// The channels a view shows, with the subscribers that show them: only
+    /// they reconnect.
+    wanted: Stored<HashMap<String, HashSet<String>>>,
+    /// By subscriber: its channel, and whether it was joined logged in.
+    joined: Stored<HashMap<String, Joined>>,
     /// 7TV and BTTV globals, by name.
     global_third: Signal<Rc<HashMap<String, String>>>,
     /// Twitch's globals (Kappa, LUL), by name. Needs a login.
@@ -198,8 +208,8 @@ impl Hub {
             lines: signal(HashMap::new()),
             connected: signal(HashMap::new()),
             seen: stored(HashMap::new()),
-            wanted: stored(HashSet::new()),
-            joined: stored(None),
+            wanted: stored(HashMap::new()),
+            joined: stored(HashMap::new()),
             global_third: signal(Rc::default()),
             global_twitch: signal(Rc::default()),
             global_badges: signal(Rc::default()),
@@ -327,48 +337,98 @@ impl Hub {
         });
     }
 
-    /// Starts showing `channel`: an empty list, then its live messages.
-    pub fn open(self, channel: &str) {
-        self.wanted.with(|w| w.insert(channel.to_owned()));
-        self.lines.update(|all| {
-            all.remove(channel);
+    /// Starts showing `channel` for `subscriber`. A channel no other view
+    /// shows starts with an empty list, then its live messages.
+    pub fn open(self, channel: &str, subscriber: &str) {
+        let fresh = self.wanted.with(|w| {
+            let subs = w.entry(channel.to_owned()).or_default();
+            let fresh = subs.is_empty();
+            subs.insert(subscriber.to_owned());
+            fresh
         });
-        self.seen.with(|s| s.remove(channel));
+        if fresh {
+            self.lines.update(|all| {
+                all.remove(channel);
+            });
+            self.seen.with(|s| s.remove(channel));
+        }
         self.connect(channel.to_owned());
     }
 
-    pub fn close(self, channel: &str) {
-        self.wanted.with(|w| w.remove(channel));
-        let ch = channel.to_owned();
-        secousse_core::spawn(async move { secousse_core::leave_chat(&ch, MAIN).await });
+    pub fn close(self, channel: &str, subscriber: &str) {
+        self.wanted.with(|w| {
+            if let Some(subs) = w.get_mut(channel) {
+                subs.remove(subscriber);
+                if subs.is_empty() {
+                    w.remove(channel);
+                }
+            }
+        });
+        let (ch, sub) = (channel.to_owned(), subscriber.to_owned());
+        secousse_core::spawn(async move { secousse_core::leave_chat(&ch, &sub).await });
     }
 
-    /// Joins, and tries again every 10 seconds while the channel is wanted.
-    /// Joining a live connection only adds us to it; a dead one, or one made
-    /// with another login, is rebuilt.
+    /// Stops every chat `subscriber` shows: its view, or its window, is gone.
+    /// `panel` is the view that leaves, if any: a newer view that took the
+    /// subscriber over keeps its chat.
+    pub fn release(self, subscriber: &str, panel: Option<u64>) {
+        let gone = self.joined.with(|j| match j.get(subscriber) {
+            Some(held) if panel.is_none_or(|p| p == held.panel) => j.remove(subscriber),
+            _ => None,
+        });
+        if let Some(held) = gone {
+            self.close(&held.channel, subscriber);
+        }
+    }
+
+    /// Joins for every view that wants the channel, and tries again every 10
+    /// seconds while one does. Joining a live connection only adds us to it;
+    /// a dead one, or one made with another login, is rebuilt.
     fn connect(self, ch: String) {
-        if !self.wanted.with(|w| w.contains(&ch)) {
+        let subs: Vec<String> = self.wanted.with(|w| w.get(&ch).map_or_default(|s| s.iter().cloned().collect()));
+        if subs.is_empty() {
             return;
         }
         let Some(tx) = EVENTS.get().cloned() else { return };
-        self.connected.update(|m| {
-            m.insert(ch.clone(), false);
-        });
+        let asked = subs.clone();
+        // Another view's live connection takes one more subscriber: no
+        // "connecting" flash there.
+        if !self.connected.with_untracked(|m| m.get(&ch).copied().unwrap_or(false)) {
+            self.connected.update(|m| {
+                m.insert(ch.clone(), false);
+            });
+        }
         self.spawn(async move {
             let c = ch.clone();
-            let res = secousse_core::spawn(async move { secousse_core::join_chat(&c, MAIN, tx).await }).await;
+            let res = secousse_core::spawn(async move {
+                // One failed join loses the others' ids in `core`: all of them
+                // join again on the retry.
+                for sub in subs {
+                    secousse_core::join_chat(&c, &sub, tx.clone()).await.map_err(|e| format!("{e:#}"))?;
+                }
+                Ok::<(), String>(())
+            })
+            .await;
             let err = match res {
                 Ok(Ok(())) => None,
-                Ok(Err(e)) => Some(format!("{e:#}")),
+                Ok(Err(e)) => Some(e),
                 Err(e) => Some(e.to_string()),
             };
             if let Some(e) = err {
                 log::warn!("chat: cannot join #{ch}: {e}");
                 set_timeout(RETRY_DELAY, move || self.connect(ch));
             } else {
-                self.connected.update(|m| {
-                    m.insert(ch, true);
-                });
+                // A view that left while the join ran must not stay subscribed.
+                let wanted = self.wanted.with(|w| w.get(&ch).cloned().unwrap_or_default());
+                for sub in asked.into_iter().filter(|s| !wanted.contains(s)) {
+                    let c = ch.clone();
+                    secousse_core::spawn(async move { secousse_core::leave_chat(&c, &sub).await });
+                }
+                if !wanted.is_empty() {
+                    self.connected.update(|m| {
+                        m.insert(ch, true);
+                    });
+                }
             }
         });
     }
@@ -586,11 +646,45 @@ fn clock_now() -> String {
     clock(now.hour(), now.minute(), locale_settings().hour_cycle)
 }
 
+/// Whether a chat shows: the main window's is saved, a pop-out's is not.
+#[derive(Clone, Copy)]
+pub enum Shown {
+    Saved(Ctx),
+    Local(Signal<bool>),
+}
+
+impl Shown {
+    pub fn get(self) -> bool {
+        match self {
+            Shown::Saved(ctx) => ctx.prefs.with(|p| p.chat_open),
+            Shown::Local(s) => s.get(),
+        }
+    }
+
+    pub fn set(self, open: bool) {
+        match self {
+            Shown::Saved(ctx) => ctx.prefs.update(|p| p.chat_open = open),
+            Shown::Local(s) => s.set(open),
+        }
+    }
+}
+
+/// Which chat a panel shows, and as whom.
+pub struct Source {
+    pub channel: Memo<Option<String>>,
+    /// Its id for `core`: `main`, or the pop-out window's.
+    pub subscriber: String,
+    pub shown: Shown,
+    /// When the floating open button shows; None: no button (pop-outs).
+    pub open_button: Option<Memo<bool>>,
+}
+
 /// What one chat panel shows and holds: its scroll and its composer.
 #[derive(Clone, Copy)]
 struct Panel {
     ctx: Ctx,
     hub: Hub,
+    channel: Memo<Option<String>>,
     /// Pinned to the newest message.
     following: Signal<bool>,
     /// While the user reads older lines, the rows stay as they were: nothing
@@ -607,7 +701,7 @@ struct Panel {
 
 impl Panel {
     fn channel(self) -> Option<String> {
-        self.ctx.focused()
+        self.channel.get()
     }
 
     fn channel_id(self) -> String {
@@ -716,10 +810,12 @@ impl Panel {
 }
 
 /// The chat column, or the button that opens it.
-pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
+pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
+    let Source { channel, subscriber, shown, open_button } = source;
     let p = Panel {
         ctx,
         hub,
+        channel,
         following: signal(true),
         snapshot: signal(None),
         user_scroll: stored(false),
@@ -728,28 +824,35 @@ pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
         list: element_ref(),
         field: element_ref(),
     };
-    // The focused channel's chat: join the new one, leave the old one. Not
-    // before the stored login is checked, or an anonymous socket would be
-    // built and rebuilt a moment later; a login change rebuilds it, since an
-    // anonymous one cannot send.
-    let joined = hub.joined;
+    // The source's chat: join the new channel, leave the old one. Not before
+    // the stored login is checked, or an anonymous socket would be built and
+    // rebuilt a moment later; a login change rebuilds it, since an anonymous
+    // one cannot send.
+    let me = next_key();
+    let sub = subscriber.clone();
     effect(move || {
-        let ch = ctx.focused();
+        let ch = channel.get();
         let resolved = ctx.auth_resolved.get();
         let logged_in = ctx.me.with(Option::is_some);
         if !resolved {
             return;
         }
-        let now = ch.map(|c| (c, logged_in));
-        let before = joined.replace(now.clone());
-        if before == now {
+        let now = ch.map(|c| Joined { channel: c, logged_in, panel: me });
+        let before = hub.joined.with(|j| match &now {
+            Some(n) => j.insert(sub.clone(), n.clone()),
+            None => j.remove(&sub),
+        });
+        let same = |a: &Joined, b: &Joined| a.channel == b.channel && a.logged_in == b.logged_in;
+        if let (Some(b), Some(n)) = (&before, &now)
+            && same(b, n)
+        {
             return;
         }
         untracked(|| match (before, now) {
-            (Some((old, _)), Some((new, _))) if old == new => hub.connect(new),
+            (Some(old), Some(new)) if old.channel == new.channel => hub.connect(new.channel),
             (old, new) => {
-                if let Some((old, _)) = old {
-                    hub.close(&old);
+                if let Some(old) = old {
+                    hub.close(&old.channel, &sub);
                 }
                 // A reply or a frozen list belongs to the channel it was made in.
                 batch(|| {
@@ -757,22 +860,25 @@ pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
                     p.snapshot.set(None);
                     p.following.set(true);
                 });
-                if let Some((new, _)) = new {
-                    hub.open(&new);
+                if let Some(new) = new {
+                    hub.open(&new.channel, &sub);
                 }
             }
         });
     });
+    cleanup(move || hub.release(&subscriber, Some(me)));
     // Its emotes and badges, once its id is known.
     effect(move || {
         let id = p.channel_id();
         let logged_in = p.logged_in();
         untracked(|| hub.load_channel(&id, logged_in));
     });
-    let open = move || ctx.prefs.with(|pr| pr.chat_open);
     dynamic(move || {
-        if !open() {
-            return closed(ctx).into_element();
+        if !shown.get() {
+            return match open_button {
+                Some(visible) => closed(shown, visible).into_element(),
+                None => view().into_element(),
+            };
         }
         view()
             .w(px(WIDTH))
@@ -781,7 +887,7 @@ pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
             .bg(c(SURFACE))
             .border_l_1()
             .border_color(c(BORDER))
-            .child(header(ctx))
+            .child(header(shown))
             .child(messages(p))
             .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
             .child(composer(p))
@@ -790,26 +896,29 @@ pub fn panel(ctx: Ctx, hub: Hub) -> AnyElement {
     .into_element()
 }
 
-/// With the chat closed, a button over the video's top right corner.
-fn closed(ctx: Ctx) -> View {
-    view().w(px(0.0)).relative().child(
-        view()
-            .absolute()
-            .right(px(16.0))
-            .top(px(16.0))
-            .p(px(8.0))
-            .rounded(px(6.0))
-            .bg(c(TWITCH))
-            .hover(|s| s.bg(c(TWITCH_DARK)))
-            .cursor(Cursor::Pointer)
-            .tooltip(tip(t("chat.open")))
-            .test_id("chat-open")
-            .on_press(move || ctx.prefs.update(|p| p.chat_open = true))
-            .child(lucide(Lucide::PanelLeft, 20.0, WHITE)),
-    )
+/// With the chat closed, a button over the video's top right corner. It
+/// shows while the pointer moves.
+fn closed(shown: Shown, visible: Memo<bool>) -> View {
+    view().w(px(0.0)).relative().child(dynamic(move || visible.get().then(|| open_button(shown))))
 }
 
-fn header(ctx: Ctx) -> View {
+fn open_button(shown: Shown) -> View {
+    view()
+        .absolute()
+        .right(px(16.0))
+        .top(px(16.0))
+        .p(px(8.0))
+        .rounded(px(6.0))
+        .bg(c(TWITCH))
+        .hover(|s| s.bg(c(TWITCH_DARK)))
+        .cursor(Cursor::Pointer)
+        .tooltip(tip(t("chat.open")))
+        .test_id("chat-open")
+        .on_press(move || shown.set(true))
+        .child(lucide(Lucide::PanelLeft, 20.0, WHITE))
+}
+
+fn header(shown: Shown) -> View {
     view()
         .h(px(48.0))
         .flex_none()
@@ -828,7 +937,7 @@ fn header(ctx: Ctx) -> View {
                 .hover(|s| s.bg(c(HOVER)).opacity(1.0))
                 .tooltip(tip(t("chat.close")))
                 .test_id("chat-close")
-                .on_press(move || ctx.prefs.update(|p| p.chat_open = false))
+                .on_press(move || shown.set(false))
                 .child(lucide(Lucide::PanelRight, 16.0, FG)),
         )
         .child(

@@ -35,18 +35,18 @@ pub struct Options {
 /// Shows the controls while the pointer moves, hides them about 2.5 s after
 /// it stops. One timer ticks while they show, however often the pointer moves.
 #[derive(Clone, Copy)]
-struct Idle {
-    active: Signal<bool>,
+pub struct Idle {
+    pub active: Signal<bool>,
     moved: Signal<bool>,
     still: Signal<u32>,
 }
 
 impl Idle {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Idle { active: signal(false), moved: signal(false), still: signal(0) }
     }
 
-    fn mark(self) {
+    pub fn mark(self) {
         self.moved.set(true);
         if !self.active.get_untracked() {
             self.active.set(true);
@@ -74,7 +74,7 @@ impl Idle {
         });
     }
 
-    fn reset(self) {
+    pub fn reset(self) {
         self.active.set(false);
     }
 }
@@ -376,6 +376,7 @@ fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: bool, fullscreen: Op
             .rounded(px(4.0))
             .cursor(Cursor::Pointer)
             .hover(|st| st.bg(ca(WHITE, 0.2)))
+            .test_id("fullscreen")
             .on_press(move || f.update(|v| *v = !*v))
             .child(dynamic(move || lucide(if f.get() { Lucide::Minimize } else { Lucide::Maximize }, 20.0, WHITE)))
     });

@@ -96,6 +96,7 @@ pub fn channel_actions(ctx: Ctx, login: String, kind: Actions) -> View {
     };
     let hovered = signal(false);
     let pop = button(kind, false)
+        .test_id(&format!("pop-{login}"))
         .tooltip(tip_fn(|| t("actions.popout")))
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))

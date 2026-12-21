@@ -9,9 +9,10 @@ use nsh_core::element::desktop::{WindowRef, current_window, window};
 use nsh_core::prelude::*;
 use nsh_icon_lucide::Lucide;
 
+use crate::chat::{self, Hub, Shown, Source};
 use crate::i18n::t;
 use crate::state::{Ctx, REFRESH_EVERY};
-use crate::style::{BASE, BORDER, FG, HOVER, LIVE, MUTED, SURFACE, TWITCH, WHITE, c, label};
+use crate::style::{BASE, BORDER, FG, HOVER, LIVE, SURFACE, TWITCH, WHITE, c, label};
 use crate::widgets::{avatar, lucide, tip};
 
 thread_local! {
@@ -33,16 +34,21 @@ pub fn open(ctx: Ctx, login: &str) {
 }
 
 /// Every pop-out window. Their channels' info refreshes with the grid's.
-pub fn windows(ctx: Ctx) -> AnyElement {
+pub fn windows(ctx: Ctx, hub: Hub) -> AnyElement {
     set_interval(REFRESH_EVERY, move || {
         for ch in ctx.popouts.get_untracked() {
             ctx.load_info(&ch);
         }
     });
-    each(ctx.popouts, String::clone, move |login, _| popout(ctx, login.get_untracked()))
+    each(ctx.popouts, String::clone, move |login, _| popout(ctx, hub, login.get_untracked()))
 }
 
-fn popout(ctx: Ctx, login: String) -> nsh_core::element::desktop::Window {
+/// The chat subscriber id of `login`'s pop-out.
+fn subscriber(login: &str) -> String {
+    format!("popout-{login}")
+}
+
+fn popout(ctx: Ctx, hub: Hub, login: String) -> nsh_core::element::desktop::Window {
     let pinned = signal(false);
     let attributes = move || {
         let mut a = WindowAttributes::default();
@@ -58,13 +64,15 @@ fn popout(ctx: Ctx, login: String) -> nsh_core::element::desktop::Window {
         .attributes(attributes)
         .on_open_change(move |change| {
             if !change.open {
+                // As the Tauri app on a window's destroy: its chat goes too.
+                hub.release(&subscriber(&closing), None);
                 ctx.popouts.update(|p| p.retain(|c| c != &closing));
             }
         })
-        .content(move || content(ctx, &login, pinned))
+        .content(move || content(ctx, hub, &login, pinned))
 }
 
-fn content(ctx: Ctx, login: &str, pinned: Signal<bool>) -> View {
+fn content(ctx: Ctx, hub: Hub, login: &str, pinned: Signal<bool>) -> View {
     let win = current_window();
     OPEN.with(|o| o.borrow_mut().insert(login.to_owned(), win));
     let gone = login.to_owned();
@@ -93,7 +101,22 @@ fn content(ctx: Ctx, login: &str, pinned: Signal<bool>) -> View {
                 .flex_row()
                 .min_h(px(0.0))
                 .child(view().flex_1().min_w(px(0.0)).bg(c(BASE)).child(player))
-                .child(dynamic(move || chat_open.get().then(chat_placeholder))),
+                .child(dynamic({
+                    let login = login.to_owned();
+                    // Joined only while it shows, as `PopoutApp.tsx`.
+                    move || {
+                        chat_open.get().then(|| {
+                            let ch = login.clone();
+                            let source = Source {
+                                channel: computed(move || Some(ch.clone())),
+                                subscriber: subscriber(&login),
+                                shown: Shown::Local(chat_open),
+                                open_button: None,
+                            };
+                            chat::panel(ctx, hub, source)
+                        })
+                    }
+                })),
         )
 }
 
@@ -136,8 +159,8 @@ fn header(ctx: Ctx, login: &str, chat_open: Signal<bool>, pinned: Signal<bool>) 
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .child(toggle(chat_open, "popout.toggleChat", |_| Lucide::MessageSquare))
-                .child(toggle(pinned, "popout.alwaysOnTop", |on| if on { Lucide::Pin } else { Lucide::PinOff })),
+                .child(toggle(chat_open, "popout.toggleChat", |_| Lucide::MessageSquare).test_id("popout-chat"))
+                .child(toggle(pinned, "popout.alwaysOnTop", |on| if on { Lucide::Pin } else { Lucide::PinOff }).test_id("popout-pin")),
         )
 }
 
@@ -153,25 +176,4 @@ fn toggle(on: Signal<bool>, hint: &'static str, icon: fn(bool) -> nsh_icon::Icon
             let v = on.get();
             lucide(icon(v), 16.0, if v { TWITCH } else { FG })
         }))
-}
-
-/// The chat column. `chat::panel` follows the main window's focused tile,
-/// so the pop-out cannot show its messages yet.
-fn chat_placeholder() -> View {
-    view()
-        .w(px(340.0))
-        .flex_none()
-        .bg(c(SURFACE))
-        .border_l_1()
-        .border_color(c(BORDER))
-        .child(
-            view()
-                .h(px(50.0))
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .border_b_1()
-                .border_color(c(BORDER))
-                .child(text(move || t("chat.title").to_uppercase()).text_size(px(12.0)).text_color(c(MUTED)).font_weight(FontWeight::BOLD)),
-        )
 }
