@@ -13,6 +13,10 @@ use crate::widgets::{Actions, avatar, channel_actions, live_dot, lucide, play_hi
 
 const OPEN_W: f32 = 240.0;
 const CLOSED_W: f32 = 48.0;
+
+pub fn width(open: bool) -> f32 {
+    if open { OPEN_W } else { CLOSED_W }
+}
 /// How long the pointer rests on a row before its card shows.
 const CARD_DELAY: Duration = Duration::from_millis(400);
 
@@ -42,7 +46,7 @@ pub fn sidebar(ctx: Ctx) -> View {
                 .cursor(Cursor::Pointer)
                 .hover(|s| s.bg(c(HOVER)))
                 .test_id("sidebar-toggle")
-                .on_press(move || ctx.prefs.update(|p| p.sidebar_open = !p.sidebar_open))
+                .on_press(move || ctx.set_sidebar(!open()))
                 .child(lucide(Lucide::PanelLeft, 16.0, FG)),
         );
     let rows = dynamic(move || {
@@ -72,7 +76,8 @@ pub fn sidebar(ctx: Ctx) -> View {
         scroll().flex_1().children(list.into_iter().map(move |ch| row(ctx, ch))).into_element()
     });
     view()
-        .w(move || px(if open() { OPEN_W } else { CLOSED_W }))
+        .w(move || px(ctx.sidebar_w.get()))
+        .overflow_hidden()
         .flex_none()
         .bg(c(SURFACE))
         .border_r_1()

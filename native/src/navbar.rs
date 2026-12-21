@@ -77,7 +77,7 @@ fn tab(ctx: Ctx, which: Tab, name: &'static str) -> View {
         .on_press(move || {
             ctx.set_tab(which);
             if which == Tab::Following {
-                ctx.prefs.update(|p| p.sidebar_open = true);
+                ctx.set_sidebar(true);
             }
         })
         .child(

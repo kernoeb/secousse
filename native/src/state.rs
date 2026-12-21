@@ -108,11 +108,16 @@ pub struct Ctx {
     info_retrying: Stored<HashSet<String>>,
     /// The app's: the owner of these signals and of the loads that write them.
     owner: Owner,
+    /// The sidebar's width as drawn, which slides between open and closed.
+    pub sidebar_w: Signal<f32>,
+    /// Bumped by each slide, so a toggle in the middle of one takes over.
+    sidebar_slides: Stored<u64>,
 }
 
 impl Ctx {
     pub fn new() -> Ctx {
         let prefs = signal(load_prefs());
+        let open = prefs.with_untracked(|p| p.sidebar_open);
         // Saved on every change: the user's actions are the only writers.
         effect(move || prefs.with(save_prefs));
         Ctx {
@@ -127,6 +132,8 @@ impl Ctx {
             info: signal(HashMap::new()),
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
+            sidebar_w: signal(crate::sidebar::width(open)),
+            sidebar_slides: stored(0),
             popouts: signal(Vec::new()),
             info_retrying: stored(HashSet::new()),
             owner: Owner::current(),
@@ -196,6 +203,36 @@ impl Ctx {
         if self.prefs.with_untracked(|p| p.focused_index != at) {
             self.prefs.update(|p| p.focused_index = at);
         }
+    }
+
+    /// Opens or closes the sidebar, sliding as the Tauri app's 300 ms
+    /// ease-in-out width transition does.
+    pub fn set_sidebar(self, open: bool) {
+        if self.prefs.with_untracked(|p| p.sidebar_open) == open {
+            return;
+        }
+        self.prefs.update(|p| p.sidebar_open = open);
+        let n = self.sidebar_slides.get() + 1;
+        self.sidebar_slides.replace(n);
+        let (from, to) = (self.sidebar_w.get_untracked(), crate::sidebar::width(open));
+        let w = self.sidebar_w;
+        let slides = self.sidebar_slides;
+        self.spawn(async move {
+            let start = std::time::Instant::now();
+            loop {
+                next_frame().await;
+                if slides.get() != n {
+                    return;
+                }
+                let t = (start.elapsed().as_secs_f32() / 0.3).min(1.0);
+                // CSS's `ease-in-out`, close enough at this length.
+                let eased = if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 };
+                w.set(from + (to - from) * eased);
+                if t >= 1.0 {
+                    return;
+                }
+            }
+        });
     }
 
     pub fn set_tab(self, tab: Tab) {
