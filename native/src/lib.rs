@@ -7,6 +7,7 @@ mod demux;
 mod grid;
 mod i18n;
 mod info;
+pub mod logging;
 mod menu;
 mod mp4;
 mod navbar;

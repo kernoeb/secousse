@@ -1,7 +1,7 @@
 #[cfg(target_os = "macos")]
 fn main() -> impl std::process::Termination {
     use nsh_platform_macos as platform;
-    env_logger::init();
+    secousse_nsh::logging::init();
     platform::set_components(secousse_nsh::components);
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<secousse_nsh::App>()),
