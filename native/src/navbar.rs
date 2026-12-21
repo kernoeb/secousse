@@ -48,6 +48,7 @@ fn left(ctx: Ctx) -> View {
                 .justify_center()
                 .cursor(Cursor::Pointer)
                 .hover(|s| s.opacity(0.8))
+                .test_id("home")
                 .tooltip(tip_fn(|| t("nav.home")))
                 .on_press(move || {
                     ctx.select(None);

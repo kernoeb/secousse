@@ -138,6 +138,7 @@ fn row(ctx: Ctx, ch: Channel) -> View {
     };
     let card = hover_card(ctx, &ch, &guests);
     let button = view()
+        .test_id(&format!("row-{}", ch.login))
         .flex_row()
         .items_center()
         .p(px(8.0))
@@ -147,7 +148,6 @@ fn row(ctx: Ctx, ch: Channel) -> View {
         .child(pic)
         .child(details)
         .child(card);
-    let test_id = format!("row-{}", ch.login);
     let actions = dynamic(move || {
         let login = ch.login.clone();
         open().then(|| {
@@ -162,7 +162,6 @@ fn row(ctx: Ctx, ch: Channel) -> View {
         })
     });
     view()
-        .test_id(&test_id)
         .bg(move || if active() { c(ELEVATED) } else { ca(0, 0.0) })
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))

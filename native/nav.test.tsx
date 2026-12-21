@@ -4,17 +4,25 @@ import { expect, open, test } from "nsh/test";
 
 const viewers = (app: { texts(): string[] }) => app.texts().some((t) => t.endsWith(" viewers"));
 
-/** A screenshot on a real platform; headless runs draw nothing. */
-async function shot(app: { screenshot(p: string): Promise<unknown> }, path: string) {
+/** A screenshot on a real platform; false headless, which draws nothing (nor hints). */
+async function shot(app: { screenshot(p: string): Promise<unknown> }, path: string): Promise<boolean> {
   try {
     await app.screenshot(path);
+    return true;
   } catch (e) {
     if (!String(e).includes("needs a real platform")) throw e;
+    return false;
   }
 }
 
 async function start() {
   const app = await open(".", { width: 1440, height: 900, platform: "macos", locale: "en-US" });
+  // A real Mac shows the system's language: the test reads English.
+  await app.waitFor("id:language");
+  if (!app.texts().includes("Following")) {
+    await app.press("id:language");
+    await app.press("English");
+  }
   await app.waitFor("Following");
   await app.waitUntil(() => viewers(app), { timeout: 20000 });
   await app.wait(2000);
@@ -46,8 +54,9 @@ test("hovering a card shows its buttons and hint", async () => {
   const name = sidebarLogin(app);
   await app.hover(`id:card-${name.toLowerCase()}`);
   await app.wait(1000);
-  console.log("CARD", JSON.stringify(app.texts().filter((t: string) => t.includes("Click") || t.includes("grid") || t.includes("window"))));
-  await shot(app, "shots/browse-hover.png");
+  if (await shot(app, "shots/browse-hover.png")) {
+    expect(app.texts()).toContain("Click to play • Shift+click to add to grid");
+  }
 });
 
 test("hovering a row shows its card, open and collapsed", async () => {
@@ -56,14 +65,16 @@ test("hovering a row shows its card, open and collapsed", async () => {
   const id = `id:row-${name.toLowerCase()}`;
   await app.hover(id);
   await app.wait(1000);
-  console.log("ROW", app.texts().includes("Click to play • Shift+click to add to grid"));
-  await shot(app, "shots/row-hover.png");
+  if (await shot(app, "shots/row-hover.png")) {
+    expect(app.texts()).toContain("Click to play • Shift+click to add to grid");
+  }
   await app.press("id:sidebar-toggle");
   await app.hover("Top Live Streams");
   await app.hover(id);
   await app.wait(1000);
-  console.log("COLLAPSED", app.texts().some((t: string) => t.startsWith(`${name} • `)));
-  await shot(app, "shots/row-hover-collapsed.png");
+  if (await shot(app, "shots/row-hover-collapsed.png")) {
+    expect(app.texts().some((t: string) => t.startsWith(`${name} • `))).toBe(true);
+  }
   await app.press("id:sidebar-toggle");
 });
 
@@ -96,5 +107,15 @@ test("language menu switches the UI", async () => {
   await app.waitFor("Suivis");
   expect(app.texts()).toContain("Parcourir");
   await app.press("id:language");
-  await app.press("Système (English)");
+  await app.press("English");
+});
+
+test("a channel shows the stream info bar", async () => {
+  const app = await start();
+  const name = sidebarLogin(app);
+  await app.press(`id:row-${name.toLowerCase()}`);
+  await app.waitFor("Follow", { timeout: 15000 });
+  await app.wait(4000);
+  await shot(app, "shots/info.png");
+  await app.press("id:home");
 });
