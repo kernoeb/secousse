@@ -346,6 +346,7 @@ impl Ctx {
                 self.load_info(&ch);
             }
         });
+        set_interval(REFRESH_EVERY, move || self.report_watch());
         // A channel new to the grid gets its info at once.
         let seen = std::rc::Rc::new(std::cell::RefCell::new(self.channels()));
         effect(move || {
@@ -357,6 +358,50 @@ impl Ctx {
             *seen = now;
         });
     }
+}
+
+impl Ctx {
+    /// Tells Twitch a minute of the focused channel was watched, as the
+    /// Tauri app's spade loop does every 60 s.
+    fn report_watch(self) {
+        let target = self.me.with_untracked(|me| {
+            self.prefs.with_untracked(|p| {
+                self.info.with_untracked(|i| watch_target(me.as_ref(), p.grid_channels.get(p.focused_index).map(String::as_str), i))
+            })
+        });
+        let Some(w) = target else { return };
+        secousse_core::spawn(async move {
+            let client = secousse_core::client();
+            if !client.is_authenticated() {
+                return;
+            }
+            if let Err(e) = client.send_spade_event(&w.channel_login, &w.channel_id, &w.stream_id, &w.user_id).await {
+                log::warn!("watch report for {}: {e:#}", w.channel_login);
+            }
+        });
+    }
+}
+
+/// What the Tauri app's `update_watch_state` carries.
+#[derive(Debug, PartialEq)]
+pub struct Watch {
+    pub channel_login: String,
+    pub channel_id: String,
+    pub stream_id: String,
+    pub user_id: String,
+}
+
+/// The focused channel, while logged in and while it is live.
+pub fn watch_target(me: Option<&Me>, focused: Option<&str>, info: &HashMap<String, Channel>) -> Option<Watch> {
+    let me = me.filter(|m| !m.id.is_empty())?;
+    let ch = info.get(focused?)?;
+    let stream = ch.stream.as_ref().filter(|s| !s.id.is_empty())?;
+    (!ch.id.is_empty()).then(|| Watch {
+        channel_login: ch.login.clone(),
+        channel_id: ch.id.clone(),
+        stream_id: stream.id.clone(),
+        user_id: me.id.clone(),
+    })
 }
 
 /// Stream Together sessions of the channels in a list, read anonymously.
@@ -377,4 +422,40 @@ fn load_collabs(collabs: Signal<HashMap<String, Vec<model::Guest>>>, list: &[Cha
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn channel(live: bool) -> Channel {
+        Channel {
+            id: "42".to_owned(),
+            login: "zerator".to_owned(),
+            stream: live.then(|| model::Stream { id: "777".to_owned(), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    fn me() -> Me {
+        Me { id: "9".to_owned(), ..Default::default() }
+    }
+
+    #[test]
+    fn watch_needs_a_login_and_a_live_focused_channel() {
+        let focused = Some("zerator");
+        let live = HashMap::from([("zerator".to_owned(), channel(true))]);
+        let offline = HashMap::from([("zerator".to_owned(), channel(false))]);
+        let want = Watch {
+            channel_login: "zerator".to_owned(),
+            channel_id: "42".to_owned(),
+            stream_id: "777".to_owned(),
+            user_id: "9".to_owned(),
+        };
+        assert_eq!(watch_target(Some(&me()), focused, &live), Some(want));
+        assert_eq!(watch_target(None, focused, &live), None);
+        assert_eq!(watch_target(Some(&me()), focused, &offline), None);
+        assert_eq!(watch_target(Some(&me()), None, &live), None);
+        assert_eq!(watch_target(Some(&me()), Some("other"), &live), None);
+    }
 }
