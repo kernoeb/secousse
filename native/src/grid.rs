@@ -41,75 +41,86 @@ pub fn grid(ctx: Ctx) -> View {
                 )
         })
     });
-    // Rebuilt only when the list of channels changes, so focus moves keep the players.
+    // Tiles are keyed by channel, as `StreamGrid.tsx`: adding or removing one
+    // keeps the other players (and their rewinds) as they are.
     let channels = computed(move || ctx.prefs.with(|p| p.grid_channels.clone()));
-    let tiles = dynamic(move || {
-        let list = channels.get();
-        let tile = |(i, ch): (usize, String)| tile(ctx, i, &ch, list.len() > 1);
-        let mut it = list.clone().into_iter().enumerate();
-        match list.len() {
-            0 => view(),
-            1 | 2 | 3 => view().flex_1().flex_row().gap(px(4.0)).children(it.map(tile)),
-            _ => {
-                let top: Vec<_> = it.by_ref().take(2).map(tile).collect();
-                let bottom: Vec<_> = it.map(tile).collect();
-                view()
-                    .flex_1()
-                    .gap(px(4.0))
-                    .child(view().flex_1().flex_row().gap(px(4.0)).children(top))
-                    .child(view().flex_1().flex_row().gap(px(4.0)).children(bottom))
-            }
-        }
-    });
+    let multi = computed(move || count() > 1);
+    let (cols, rows) = (move || layout(count()).0, move || layout(count()).1);
+    let tiles = view()
+        .flex_1()
+        .min_h(px(0.0))
+        .grid()
+        .grid_cols(cols)
+        .grid_rows(rows)
+        .gap(px(4.0))
+        .child(each(move || channels.get(), String::clone, move |ch, index| tile(ctx, &ch.get_untracked(), index, multi)));
     view().flex_1().min_h(px(0.0)).child(bar).child(view().flex_1().bg(c(BASE)).child(tiles))
 }
 
-fn tile(ctx: Ctx, at: usize, channel: &str, multi: bool) -> View {
-    let focused = move || ctx.prefs.with(|p| p.focused_index == at);
+/// Columns and rows for `n` tiles, as `StreamGrid.tsx`'s `LAYOUTS`.
+fn layout(n: usize) -> (u16, u16) {
+    match n {
+        0 | 1 => (1, 1),
+        2 => (2, 1),
+        3 => (3, 1),
+        _ => (2, 2),
+    }
+}
+
+fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) -> View {
+    let focused = move || ctx.prefs.with(|p| p.focused_index) == index.get();
     let player = crate::controls::player(
         ctx,
         channel,
         crate::controls::Options {
-            force_muted: Box::new(move || multi && ctx.prefs.with(|p| p.focused_index != at)),
+            force_muted: Box::new(move || multi.get() && !focused()),
             compact: multi,
-            // In a grid, only the bar's button goes fullscreen.
-            fullscreen: (!multi).then_some(ctx.fullscreen),
-            rewind_at: Some(at),
+            fullscreen: Some(ctx.fullscreen),
+            rewind: Some(crate::seekbar::Slot::Grid),
         },
     );
-    let mut tile = view().flex_1().bg(c(0)).on_press_down(move |_: &PressEvent| ctx.focus(at)).child(player);
-    if multi {
-        let hovered = signal(false);
-        let name = {
-            let ch = channel.to_owned();
-            move || ctx.info.with(|i| i.get(&ch).map(|c| c.display_name.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| ch.clone())
-        };
-        let login = channel.to_owned();
-        tile = tile
-            .border(px(2.0))
-            .border_color(move || if focused() { c(TWITCH) } else { ca(0, 0.0) })
-            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-            .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
-            .child(dynamic(move || {
-                let login = login.clone();
-                hovered.get().then(|| {
-                    view()
-                        .absolute()
-                        .top(px(8.0))
-                        .right(px(8.0))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(view().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(name.clone()).text_size(px(12.0)).text_color(c(WHITE))))
-                        .child(overlay_button(Lucide::ExternalLink, "actions.popout", ca(0, 0.9), {
-                            let login = login.clone();
-                            move || crate::popout::open(ctx, &login)
-                        }).test_id(&format!("popout-{login}")))
-                        .child(overlay_button(Lucide::X, "actions.removeTile", c(LIVE), move || ctx.remove_tile(at)))
-                })
-            }));
-    }
-    tile
+    let hovered = signal(false);
+    let name = {
+        let ch = channel.to_owned();
+        move || ctx.info.with(|i| i.get(&ch).map(|c| c.display_name.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| ch.clone())
+    };
+    let login = channel.to_owned();
+    view()
+        .test_id(&format!("tile-{channel}"))
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .bg(c(0))
+        .on_press_down(move |_: &PressEvent| ctx.focus(index.get_untracked()))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .child(player)
+        // The focus ring sits over the video, as the Tauri app's `ring-inset`.
+        .child(
+            view()
+                .absolute()
+                .inset(px(0.0))
+                .border(px(2.0))
+                .border_color(move || if multi.get() && focused() { c(TWITCH) } else { ca(0, 0.0) })
+                .pointer_events(PointerEvents::None),
+        )
+        .child(dynamic(move || {
+            let login = login.clone();
+            (multi.get() && hovered.get()).then(|| {
+                view()
+                    .absolute()
+                    .top(px(8.0))
+                    .right(px(8.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(view().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(name.clone()).text_size(px(12.0)).text_color(c(WHITE))))
+                    .child(overlay_button(Lucide::ExternalLink, "actions.popout", ca(0, 0.9), {
+                        let login = login.clone();
+                        move || crate::popout::open(ctx, &login)
+                    }).test_id(&format!("popout-{login}")))
+                    .child(overlay_button(Lucide::X, "actions.removeTile", c(LIVE), move || ctx.remove_tile(index.get_untracked())).test_id(&format!("remove-{login}")))
+            })
+        }))
 }
 
 /// `ChannelActionButtons`' overlay style: a dark square that lights up on hover.

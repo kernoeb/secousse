@@ -24,12 +24,13 @@ const THUMB: f32 = 12.0;
 pub struct Options {
     /// Muted because another tile has the focus.
     pub force_muted: Box<dyn Fn() -> bool>,
-    /// A tile of a grid of several: sound settings are not saved.
-    pub compact: bool,
+    /// A tile of a grid of several: sound settings are not saved, and only
+    /// the grid's bar goes fullscreen.
+    pub compact: Memo<bool>,
     /// The fullscreen state the button and a double click toggle, if any.
     pub fullscreen: Option<Signal<bool>>,
-    /// The tile's index, for rewind: pop-outs have none.
-    pub rewind_at: Option<usize>,
+    /// Where the player is, for its rewind controls.
+    pub rewind: Option<crate::seekbar::Slot>,
 }
 
 /// Shows the controls while the pointer moves, hides them about 2.5 s after
@@ -97,9 +98,9 @@ struct State {
 }
 
 pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
-    let Options { force_muted, compact, fullscreen, rewind_at } = opts;
+    let Options { force_muted, compact, fullscreen, rewind } = opts;
     let force = computed(force_muted);
-    let (volume, saved_muted) = ctx.prefs.with_untracked(|p| (p.volume, p.muted));
+    let volume = ctx.prefs.with_untracked(|p| p.volume);
     let s = State {
         paused: signal(false),
         muted: signal(false),
@@ -114,7 +115,7 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
     // In a grid the focused tile has the sound whatever was saved, so focus
     // moves hold no surprise; alone, the saved mute holds.
     effect(move || {
-        let on = force.get() || (!compact && saved_muted);
+        let on = force.get() || (!compact.get() && ctx.prefs.with_untracked(|p| p.muted));
         untracked(|| s.muted.set(on));
     });
     let offline = {
@@ -126,7 +127,7 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
         if offline.get() {
             offline_view(ctx, &ch).into_element()
         } else {
-            live_view(ctx, &ch, s, force, compact, fullscreen, rewind_at).into_element()
+            live_view(ctx, &ch, s, force, compact, fullscreen, rewind).into_element()
         }
     }))
 }
@@ -154,8 +155,10 @@ fn offline_view(ctx: Ctx, channel: &str) -> View {
         )
 }
 
-fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: bool, fullscreen: Option<Signal<bool>>, rewind_at: Option<usize>) -> View {
-    let rewind = rewind_at.map(|at| crate::seekbar::attach(ctx, at, channel));
+fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: Memo<bool>, fullscreen: Option<Signal<bool>>, slot: Option<crate::seekbar::Slot>) -> View {
+    let rewind = slot.map(|slot| crate::seekbar::attach(ctx, slot, channel));
+    // A grid of several goes fullscreen from its bar only.
+    let fullscreen = move || fullscreen.filter(|_| !compact.get());
     let idle = Idle::new();
     // A new player: back from offline, or a new broadcast.
     untracked(|| s.loading.set(true));
@@ -206,7 +209,7 @@ fn live_view(ctx: Ctx, channel: &str, s: State, force: Memo<bool>, compact: bool
         // Over the video: a double click toggles fullscreen.
         .child(view().absolute().inset(px(0.0)).on_press(move |e: &PressEvent| {
             if e.clicks == 2
-                && let Some(full) = fullscreen
+                && let Some(full) = untracked(fullscreen)
             {
                 full.update(|f| *f = !*f);
             }
@@ -277,7 +280,7 @@ fn take_levels(ctx: Ctx, s: State, data: &serde_json::Value) {
 }
 
 #[allow(clippy::too_many_lines, reason = "one overlay, in the order the Tauri app lays it out")]
-fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: bool, fullscreen: Option<Signal<bool>>) -> View {
+fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: Memo<bool>, fullscreen: impl Fn() -> Option<Signal<bool>> + Copy + 'static) -> View {
     let set_volume = move |v: f64| {
         // A drag reports every move: only a new step is applied and saved.
         if force.get_untracked() || (s.volume.get_untracked() == v && s.muted.get_untracked() == (v == 0.0)) {
@@ -288,7 +291,7 @@ fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: bool, fullscreen: Op
         if s.muted.get_untracked() != muted {
             s.muted.set(muted);
         }
-        if !compact {
+        if !compact.get_untracked() {
             ctx.prefs.update(|p| {
                 p.volume = v;
                 p.muted = muted;
@@ -301,7 +304,7 @@ fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: bool, fullscreen: Op
         }
         let next = !s.muted.get_untracked();
         s.muted.set(next);
-        if !compact {
+        if !compact.get_untracked() {
             ctx.prefs.update(|p| p.muted = next);
         }
     };
@@ -370,8 +373,9 @@ fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: bool, fullscreen: Op
         .on_press(move || s.menu.update(|m| *m = !*m))
         .child(lucide(Lucide::Settings, 20.0, WHITE))
         .child(text(move || s.choice.get().unwrap_or_else(|| t("player.auto"))).text_size(px(12.0)).text_color(c(WHITE)));
-    let full = fullscreen.map(|f| {
-        view()
+    let full = dynamic(move || {
+        fullscreen().map(|f| {
+            view()
             .p(px(8.0))
             .rounded(px(4.0))
             .cursor(Cursor::Pointer)
@@ -379,6 +383,7 @@ fn controls(ctx: Ctx, s: State, force: Memo<bool>, compact: bool, fullscreen: Op
             .test_id("fullscreen")
             .on_press(move || f.update(|v| *v = !*v))
             .child(dynamic(move || lucide(if f.get() { Lucide::Minimize } else { Lucide::Maximize }, 20.0, WHITE)))
+        })
     });
     view()
         .absolute()

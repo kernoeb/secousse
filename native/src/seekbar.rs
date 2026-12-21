@@ -67,8 +67,16 @@ pub struct Rewind {
 }
 
 thread_local! {
-    /// The tiles on screen by index: the arrows seek the focused one.
-    static TILES: RefCell<HashMap<usize, Rewind>> = RefCell::new(HashMap::new());
+    /// The grid's tiles by channel: the main window's arrows seek the focused one.
+    static TILES: RefCell<HashMap<String, Rewind>> = RefCell::new(HashMap::new());
+}
+
+/// Where a player with rewind sits. Only grid tiles go in [`TILES`]: a
+/// pop-out's arrows seek its own player, so the two never clash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Grid,
+    Popout,
 }
 
 impl Rewind {
@@ -238,24 +246,29 @@ fn behind(seconds: f64) -> String {
     format!("-{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
 }
 
-/// The tile's player with its rewind controls over it: the tile mounts this
-/// in place of the bare player. `at` is the tile's index in the grid.
-/// The rewind state of tile `at`. The player's `rewind` prop reads
-/// [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
-pub fn attach(ctx: Ctx, at: usize, channel: &str) -> Rewind {
+/// The rewind state of a player on `channel`. The player's `rewind` prop
+/// reads [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
+pub fn attach(ctx: Ctx, slot: Slot, channel: &str) -> Rewind {
     let rw = Rewind::new(ctx, channel);
-    TILES.with(|t| t.borrow_mut().insert(at, rw));
-    cleanup(move || {
-        TILES.with(|t| {
-            let mut t = t.borrow_mut();
-            if t.get(&at).is_some_and(|x| x.id == rw.id) {
-                t.remove(&at);
+    match slot {
+        Slot::Grid => {
+            let key = channel.to_owned();
+            TILES.with(|t| t.borrow_mut().insert(key.clone(), rw));
+            cleanup(move || {
+                TILES.with(|t| {
+                    let mut t = t.borrow_mut();
+                    if t.get(&key).is_some_and(|x| x.id == rw.id) {
+                        t.remove(&key);
+                    }
+                });
+            });
+            bind_arrows(move || ctx.focused().and_then(|ch| TILES.with(|t| t.borrow().get(&ch).copied())));
+            if ctx.prefs.with_untracked(|p| p.grid_channels.first().is_some_and(|c| c == channel)) {
+                test_seeks(rw);
             }
-        });
-    });
-    bind_arrows(ctx);
-    if at == 0 {
-        test_seeks(rw);
+        }
+        // Bound in the pop-out's window, so its arrows act there only.
+        Slot::Popout => bind_arrows(move || Some(rw)),
     }
     rw
 }
@@ -289,13 +302,10 @@ pub fn with_rewind(rw: Rewind, player: View) -> View {
         }))
 }
 
-/// Every tile binds the arrows and only the newest binding fires, so each
-/// one seeks whichever tile has the focus.
-fn bind_arrows(ctx: Ctx) {
-    let focused_tile = move || {
-        let at = ctx.prefs.with_untracked(|p| p.focused_index);
-        TILES.with(|t| t.borrow().get(&at).copied()).filter(|rw| untracked(|| rw.visible()))
-    };
+/// Binds the arrows in the current window. Every grid tile binds them and
+/// only the newest binding fires, so each one seeks the focused tile.
+fn bind_arrows(target: impl Fn() -> Option<Rewind> + Copy + 'static) {
+    let focused_tile = move || untracked(target).filter(|rw| untracked(|| rw.visible()));
     let options = KeyOptions { repeat: true, ..KeyOptions::default() };
     on_key_with("left", options, move |_: &str| {
         if let Some(rw) = focused_tile() {
