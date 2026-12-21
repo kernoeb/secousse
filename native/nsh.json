@@ -1,6 +1,6 @@
 {
   "name": "Secousse",
-  "id": "com.kernoeb.secousse.nsh",
+  "id": "com.kernoeb.secousse",
   "version": "0.0.1",
   "build": 1,
   "rust": ".",

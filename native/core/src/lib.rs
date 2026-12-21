@@ -6,6 +6,7 @@
 pub mod auth;
 pub mod chat;
 pub mod emotes;
+pub mod migrate;
 pub mod model;
 pub mod twitch;
 
@@ -21,7 +22,9 @@ pub use emotes::Emote;
 pub use twitch::TwitchClient;
 
 /// The app's id: its folder in Application Support and its keychain service.
-pub const APP_ID: &str = "com.kernoeb.secousse.nsh";
+/// The Tauri app's id: the native app replaces it in place and takes over
+/// its data folder (see `migrate.rs`).
+pub const APP_ID: &str = "com.kernoeb.secousse";
 
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -91,7 +94,7 @@ pub fn device_id() -> &'static str {
         {
             return id.trim().to_owned();
         }
-        let id = random_id();
+        let id = migrate::tauri_device_id().unwrap_or_else(random_id);
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -110,7 +113,10 @@ fn random_id() -> String {
 /// The Twitch client with the current login, shared by the whole app.
 fn client_slot() -> &'static RwLock<TwitchClient> {
     static CLIENT: OnceLock<RwLock<TwitchClient>> = OnceLock::new();
-    CLIENT.get_or_init(|| RwLock::new(TwitchClient::new(auth::stored_token(), Some(device_id().to_owned()))))
+    CLIENT.get_or_init(|| {
+        migrate::take_tauri_login();
+        RwLock::new(TwitchClient::new(auth::stored_token(), Some(device_id().to_owned())))
+    })
 }
 
 /// A copy of the client: cheap, and it keeps the login it was taken with.
