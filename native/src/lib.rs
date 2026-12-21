@@ -7,6 +7,7 @@ mod demux;
 mod grid;
 mod i18n;
 mod info;
+mod menu;
 mod mp4;
 mod navbar;
 #[cfg(target_os = "macos")]
@@ -42,6 +43,7 @@ pub fn App() -> impl IntoElement {
     let ctx = Ctx::new();
     i18n::set(ctx.prefs.with_untracked(|p| i18n::Lang::from_code(&p.language)));
     ctx.start();
+    menu::install();
     let hub = chat::Hub::new(ctx);
     let full = ctx.fullscreen;
     let content = move || {

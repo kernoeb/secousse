@@ -1,16 +1,20 @@
 //! The left column: followed channels, or the top streams.
 
+use std::time::Duration;
+
 use nsh_core::prelude::*;
 use nsh_icon_lucide::Lucide;
-use secousse_core::model::Channel;
+use secousse_core::model::{Channel, Guest};
 
-use crate::state::{Ctx, Tab};
 use crate::i18n::{compact, t, tf};
-use crate::style::{BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, c, label, tl};
-use crate::widgets::{avatar, live_dot, lucide, tip};
+use crate::state::{Ctx, Tab};
+use crate::style::{BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, WHITE, c, ca, label, tl};
+use crate::widgets::{Actions, avatar, channel_actions, live_dot, lucide, play_hint, play_or_add};
 
 const OPEN_W: f32 = 240.0;
 const CLOSED_W: f32 = 48.0;
+/// How long the pointer rests on a row before its card shows.
+const CARD_DELAY: Duration = Duration::from_millis(400);
 
 pub fn sidebar(ctx: Ctx) -> View {
     let open = move || ctx.prefs.with(|p| p.sidebar_open);
@@ -19,11 +23,16 @@ pub fn sidebar(ctx: Ctx) -> View {
         .flex_row()
         .items_center()
         .p(px(12.0))
+        // Closed, the toggle fills the 24 points between the padding: centred.
         .justify_between()
         .child(dynamic(move || {
             open().then(|| {
                 let title = if tab() == Tab::Following { "sidebar.followed" } else { "sidebar.topStreams" };
-                text(move || t(title).to_uppercase()).text_size(px(13.0)).text_color(c(MUTED)).font_weight(FontWeight::BOLD)
+                text(move || t(title).to_uppercase())
+                    .text_size(px(13.0))
+                    .letter_spacing(px(0.325))
+                    .text_color(c(MUTED))
+                    .font_weight(FontWeight::BOLD)
             })
         }))
         .child(
@@ -32,6 +41,7 @@ pub fn sidebar(ctx: Ctx) -> View {
                 .rounded(px(6.0))
                 .cursor(Cursor::Pointer)
                 .hover(|s| s.bg(c(HOVER)))
+                .test_id("sidebar-toggle")
                 .on_press(move || ctx.prefs.update(|p| p.sidebar_open = !p.sidebar_open))
                 .child(lucide(Lucide::PanelLeft, 16.0, FG)),
         );
@@ -43,17 +53,20 @@ pub fn sidebar(ctx: Ctx) -> View {
             (ctx.top.get(), ctx.top_loading.get())
         };
         if loading || list.is_empty() {
+            // The top streams list shows nothing when empty: the browse page says it.
             let words = if loading {
-                if following { "sidebar.loading" } else { "sidebar.loadingTop" }
+                Some(if following { "sidebar.loading" } else { "sidebar.loadingTop" })
             } else if !following {
-                "browse.empty"
+                None
             } else if ctx.me.with(Option::is_some) {
-                "sidebar.noLiveFollowed"
+                Some("sidebar.noLiveFollowed")
             } else {
-                "sidebar.loginForFollowed"
+                Some("sidebar.loginForFollowed")
             };
             return view()
-                .child(dynamic(move || open().then(|| view().p(px(16.0)).items_center().child(tl(words, 14.0, MUTED)))))
+                .child(dynamic(move || {
+                    words.filter(|_| open()).map(|w| view().p(px(16.0)).items_center().child(tl(w, 14.0, MUTED).text_center()))
+                }))
                 .into_element();
         }
         scroll().flex_1().children(list.into_iter().map(move |ch| row(ctx, ch))).into_element()
@@ -65,7 +78,7 @@ pub fn sidebar(ctx: Ctx) -> View {
         .border_r_1()
         .border_color(c(BORDER))
         .child(header)
-        .child(view().flex_1().child(rows))
+        .child(view().flex_1().min_h(px(0.0)).child(rows))
 }
 
 fn row(ctx: Ctx, ch: Channel) -> View {
@@ -75,42 +88,31 @@ fn row(ctx: Ctx, ch: Channel) -> View {
         let login = login.clone();
         move || ctx.focused().as_deref() == Some(login.as_str())
     };
-    let stream = ch.stream.clone().unwrap_or_default();
+    let hovered = signal(false);
     let guests = ctx.collabs.with(|m| m.get(&ch.id).cloned()).unwrap_or_default();
-    let mut hint = stream.title.clone();
-    if !guests.is_empty() {
-        let names: Vec<&str> = guests.iter().map(|g| g.display_name.as_str()).collect();
-        hint = format!("{hint}\n{}", tf("collab.liveWith", &[("names", &names.join(", "))]));
-    }
+    let stream = ch.stream.clone();
+    let game = stream.as_ref().map(|s| s.game.clone()).filter(|g| !g.is_empty());
+    let viewers = stream.as_ref().map(|s| s.viewers);
+    let guest_ring = {
+        let active = active.clone();
+        move || c(if hovered.get() { HOVER } else if active() { ELEVATED } else { SURFACE })
+    };
     let pic = view()
         .size(px(32.0))
         .flex_none()
         .child(avatar(ch.avatar.clone(), 32.0).border_1().border_color(c(BORDER)))
         .child(guests.first().map(|g| {
-            avatar(g.avatar.clone(), 16.0).absolute().right(px(-1.0)).bottom(px(-1.0)).border(px(2.0)).border_color(c(SURFACE))
+            // The ring takes the row colour, so it reads as a gap cut into the main avatar.
+            avatar(g.avatar.clone(), 16.0).absolute().right(px(-1.0)).bottom(px(-1.0)).ring(px(2.0)).ring_color(guest_ring)
         }));
-    let game = if stream.game.is_empty() { t("channel.streaming") } else { stream.game.clone() };
-    let (name, count) = (ch.display_name.clone(), compact(stream.viewers));
-    view()
-        .flex_row()
-        .items_center()
-        .p(px(8.0))
-        .cursor(Cursor::Pointer)
-        .bg(move || if active() { c(ELEVATED) } else { rgb(0).opacity(0.0).into() })
-        .hover(|s| s.bg(c(HOVER)))
-        .tooltip(tip(hint))
-        .on_press(move |e: &PressEvent| {
-            if e.modifiers.shift {
-                ctx.add_to_grid(&login);
-            } else {
-                ctx.select(Some(&login));
-            }
-        })
-        .child(pic)
-        .child(dynamic(move || {
+    let details = {
+        let (name, game) = (ch.display_name.clone(), game.clone());
+        dynamic(move || {
             open().then(|| {
+                let game = game.clone().unwrap_or_else(|| t("channel.streaming"));
                 view()
                     .flex_1()
+                    .min_w(px(0.0))
                     .flex_row()
                     .items_center()
                     .child(
@@ -119,17 +121,102 @@ fn row(ctx: Ctx, ch: Channel) -> View {
                             .flex_1()
                             .min_w(px(0.0))
                             .child(label(name.clone(), 13.0, FG).font_weight(FontWeight::SEMIBOLD).truncate())
-                            .child(label(game.clone(), 11.0, MUTED).italic().truncate()),
+                            .child(label(game, 11.0, MUTED).italic().truncate()),
                     )
-                    .child(
+                    .child(viewers.map(|v| {
                         view()
                             .flex_row()
                             .items_center()
                             .gap(px(4.0))
                             .ml(px(8.0))
+                            .flex_none()
                             .child(live_dot(8.0))
-                            .child(label(count.clone(), 11.0, MUTED).font_weight(FontWeight::MEDIUM)),
-                    )
+                            .child(text(move || compact(v)).text_size(px(11.0)).text_color(c(MUTED)).font_weight(FontWeight::MEDIUM))
+                    }))
             })
-        }))
+        })
+    };
+    let card = hover_card(ctx, &ch, &guests);
+    let button = view()
+        .test_id(&format!("row-{}", ch.login))
+        .flex_row()
+        .items_center()
+        .p(px(8.0))
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.bg(c(HOVER)))
+        .on_press(move |e: &PressEvent| play_or_add(ctx, &login, e))
+        .child(pic)
+        .child(details)
+        .child(card);
+    let actions = dynamic(move || {
+        let login = ch.login.clone();
+        open().then(|| {
+            view()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .right(px(4.0))
+                .justify_center()
+                .opacity(move || if hovered.get() { 1.0_f32 } else { 0.0 })
+                .child(channel_actions(ctx, login, Actions::Row))
+        })
+    });
+    view()
+        .bg(move || if active() { c(ELEVATED) } else { ca(0, 0.0) })
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .child(button)
+        .child(actions)
+}
+
+/// The card beside a row: the stream's title and who is live with it. A
+/// collapsed sidebar shows no names, so its card says whose row it is.
+fn hover_card(ctx: Ctx, ch: &Channel, guests: &[Guest]) -> AnyElement {
+    let open = move || ctx.prefs.with(|p| p.sidebar_open);
+    let title = ch.stream.as_ref().map(|s| s.title.clone()).filter(|s| !s.is_empty());
+    let game = ch.stream.as_ref().map(|s| s.game.clone()).filter(|s| !s.is_empty());
+    let viewers = ch.stream.as_ref().map(|s| s.viewers);
+    let name = ch.display_name.clone();
+    let names = (!guests.is_empty()).then(|| guests.iter().map(|g| g.display_name.as_str()).collect::<Vec<_>>().join(", "));
+    let body = dynamic(move || {
+        let open = open();
+        let card_title = if open {
+            title.clone()
+        } else {
+            Some(title.clone().or_else(|| game.clone()).unwrap_or_else(|| t("channel.streaming")))
+        };
+        let has_text = card_title.is_some() || names.is_some();
+        let mut v = view()
+            .max_w(px(280.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(c(BORDER))
+            .bg(c(ELEVATED))
+            .shadow_lg()
+            .child(card_title.map(|s| label(s, 12.0, WHITE).font_weight(FontWeight::SEMIBOLD).number_of_lines(2)));
+        if !open {
+            let mut line = name.clone();
+            if let Some(n) = viewers {
+                line = format!("{line} • {}", compact(n));
+            }
+            v = v.child(label(line, 12.0, MUTED).mt(px(2.0)));
+        }
+        if let Some(n) = &names {
+            let s = if open { tf("collab.liveWith", &[("names", n)]) } else { format!("{} {n}", t("collab.with")) };
+            v = v.child(label(s, 12.0, MUTED).mt(px(2.0)));
+        }
+        if open {
+            v = v.child(label(play_hint(ctx), 11.0, MUTED).mt(px(if has_text { 4.0 } else { 0.0 })));
+        }
+        v
+    });
+    overlay()
+        .hint(CARD_DELAY)
+        .placement(Placement::Right)
+        .offset(px(8.0))
+        .pointer_events(PointerEvents::None)
+        .child(body)
+        .into_element()
 }
