@@ -112,6 +112,8 @@ pub struct Ctx {
     pub sidebar_w: Signal<f32>,
     /// Bumped by each slide, so a toggle in the middle of one takes over.
     sidebar_slides: Stored<u64>,
+    /// The sidebar is sliding: pages that lay out by width wait for the end.
+    pub sliding: Signal<bool>,
 }
 
 impl Ctx {
@@ -134,6 +136,7 @@ impl Ctx {
             fullscreen: signal(false),
             sidebar_w: signal(crate::sidebar::width(open)),
             sidebar_slides: stored(0),
+            sliding: signal(false),
             popouts: signal(Vec::new()),
             info_retrying: stored(HashSet::new()),
             owner: Owner::current(),
@@ -217,6 +220,8 @@ impl Ctx {
         let (from, to) = (self.sidebar_w.get_untracked(), crate::sidebar::width(open));
         let w = self.sidebar_w;
         let slides = self.sidebar_slides;
+        let sliding = self.sliding;
+        sliding.set(true);
         self.spawn(async move {
             let start = std::time::Instant::now();
             loop {
@@ -229,6 +234,7 @@ impl Ctx {
                 let eased = if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 };
                 w.set(from + (to - from) * eased);
                 if t >= 1.0 {
+                    sliding.set(false);
                     return;
                 }
             }

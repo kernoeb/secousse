@@ -17,7 +17,17 @@ const MAX_COLUMNS: f32 = 4.0;
 const THUMB_W: f32 = 440.0;
 
 pub fn browse(ctx: Ctx) -> Scroll {
+    // The width the cards are laid out for: it waits for the end of a
+    // sidebar slide, as laying them out 60 times a second made the
+    // thumbnails flicker. Meanwhile the page is clipped or leaves a gap.
+    let measured = signal(0.0_f32);
     let width = signal(0.0_f32);
+    effect(move || {
+        let now = measured.get();
+        if !ctx.sliding.get() && (width.get_untracked() - now).abs() > 0.5 {
+            width.set(now);
+        }
+    });
     // The cards are made once and only follow this: rebuilding them on each
     // width change (a sliding sidebar) reloaded every thumbnail.
     let card_w = computed(move || {
@@ -52,11 +62,11 @@ pub fn browse(ctx: Ctx) -> Scroll {
                     .text_color(c(FG))
                     .mb(px(24.0)),
             )
-            .child(view().on_layout(move |b: &Bounds<Points>| {
-                if (width.get_untracked() - b.size.width.0).abs() > 0.5 {
-                    width.set(b.size.width.0);
-                }
-            }).child(body)),
+            .child(
+                view()
+                    .on_layout(move |b: &Bounds<Points>| measured.set(b.size.width.0))
+                    .child(view().w(move || px(width.get())).child(body)),
+            ),
     )
 }
 
