@@ -94,14 +94,15 @@ fn vod_usher_url(vod_id: &str, token: &AccessToken) -> String {
 
 impl TwitchClient {
     pub fn new(access_token: Option<String>, device_id: Option<String>) -> Self {
-        let device_id = device_id.unwrap_or_else(|| Uuid::new_v4().to_string().replace("-", "")[..32].to_string());
+        let device_id = device_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
         info!("TwitchClient using device_id: {}", device_id);
         
+        // Only a broken TLS setup fails here: the default client then still works.
         let client = reqwest::Client::builder()
             .user_agent(CHROME_UA)
             .tcp_nodelay(true)
             .build()
-            .unwrap();
+            .unwrap_or_default();
 
         Self {
             client,
@@ -114,7 +115,9 @@ impl TwitchClient {
     fn gql_headers(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert("Client-Id", HeaderValue::from_static(GQL_CLIENT_ID));
-        headers.insert("X-Device-Id", HeaderValue::from_str(&self.device_id).unwrap());
+        if let Ok(id) = HeaderValue::from_str(&self.device_id) {
+            headers.insert("X-Device-Id", id);
+        }
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         headers.insert("Origin", HeaderValue::from_static("https://www.twitch.tv"));
         headers.insert("Referer", HeaderValue::from_static("https://www.twitch.tv/"));
@@ -556,12 +559,12 @@ impl TwitchClient {
         let url = format!("https://www.twitch.tv/{}", channel_login);
         let res = self.client.get(&url).send().await?.text().await?;
 
-        let settings_re = regex::Regex::new(r"https://[\w.]+/config/settings\..+?\.js").unwrap();
+        let settings_re = regex::Regex::new(r"https://[\w.]+/config/settings\..+?\.js")?;
         let settings_url = settings_re.find(&res).map(|m| m.as_str());
 
         if let Some(s_url) = settings_url {
             let s_res = self.client.get(s_url).send().await?.text().await?;
-            let spade_re = regex::Regex::new(r#""(?:beacon_url|spade_url)":"(.*?)"#).unwrap();
+            let spade_re = regex::Regex::new(r#""(?:beacon_url|spade_url)":"(.*?)"#)?;
             let spade_url = spade_re.captures(&s_res).and_then(|c| c.get(1)).map(|m| m.as_str());
 
             if let Some(sp_url) = spade_url {
