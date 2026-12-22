@@ -1,5 +1,6 @@
 // Plays real lives through the system's player: play, rewind, switch channel.
-// Run with `--target`, SECOUSSE_MUTE=1, RUST_LOG=warn,secousse_nsh=debug and
+// Run with `--target`, SECOUSSE_MUTE=1, SECOUSSE_KEEP_CONTROLS=1 (a slow
+// machine takes longer between two steps than they stay), RUST_LOG=warn,secousse_nsh=debug and
 // SECOUSSE_DATA_DIR set to a scratch folder (see README.md): the player's
 // numbers are the `stats` lines of its log.
 import { open, test } from "nsh/test";
@@ -17,10 +18,8 @@ test("plays, rewinds and switches channel", async () => {
   await app.waitFor(`id:video-${first}`);
   await app.wait(20000);
   // The controls and their menu, over the picture.
-  for (let i = 0; i < 6 && app.count("id:quality") === 0; i++) {
-    await app.hover(i % 2 ? `id:player-${first}` : "id:chat-list");
-  }
-  console.log("controls shown:", app.count("id:quality"));
+  await app.hover(`id:player-${first}`);
+  await app.waitFor("id:quality");
   await app.press("id:quality");
   await app.wait(500);
   await app.screenshot("shots/live.png");

@@ -72,6 +72,7 @@ jobs:
       - name: Play lives
         env:
           SECOUSSE_MUTE: 1
+          SECOUSSE_KEEP_CONTROLS: 1
           SECOUSSE_DATA_DIR: ${{ runner.temp }}\secousse
           RUST_LOG: warn,secousse_nsh=debug,secousse_core=info
         run: |

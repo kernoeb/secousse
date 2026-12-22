@@ -71,7 +71,8 @@ impl Idle {
             } else {
                 self.still.update(|n| *n += 1);
             }
-            if self.still.get_untracked() >= IDLE_TICKS {
+            // SECOUSSE_KEEP_CONTROLS: for tests.
+            if self.still.get_untracked() >= IDLE_TICKS && std::env::var_os("SECOUSSE_KEEP_CONTROLS").is_none() {
                 self.active.set(false);
             } else {
                 self.tick();
