@@ -63,8 +63,9 @@ quit() {
   for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
   echo "::error::did not quit"; exit 1
 }
-# The installer's own files are not in the archive.
-is_new() { diff -rq -x 'unins*' "$new" "$app"; }
+# Not in the archive: the installer's own files, and on Windows the program
+# that was running, renamed until the next start's check deletes it.
+is_new() { diff -rq -x 'unins*' -x '.nsh-updater-old-*' "$new" "$app"; }
 updates() { grep -i 'updat' "$log" || true; }
 
 "$python" -m http.server "$port" --bind 127.0.0.1 --directory "$work/feed" >/dev/null 2>&1 &
@@ -94,4 +95,5 @@ kill -0 "$pid"
 if grep -q 'downloading' "$log"; then echo '::error::updates to itself'; exit 1; fi
 quit
 is_new
+if ls -A "$app" | grep '^\.nsh-updater-old-'; then echo '::error::the old program was never deleted'; exit 1; fi
 echo '== passed'
