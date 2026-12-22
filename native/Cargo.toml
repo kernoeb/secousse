@@ -41,6 +41,10 @@ windows = { version = "0.62.2", features = [
     "Win32_System_WinRT_Direct3D11",
 ] }
 
+# The sound's level, for the volume test.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62.2", features = ["Win32_Media_Audio_Endpoints", "Win32_System_Com"] }
+
 [workspace.lints.rust]
 # Only the two files that talk to the system's player may allow it:
 # `av.rs` and `wmf.rs` in `src/player/`.

@@ -635,6 +635,21 @@ impl Host {
     }
 }
 
+/// How loud this computer's sound is right now, from 0 to 1.
+#[cfg(test)]
+pub fn sound_level() -> f32 {
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia, eRender};
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    // SAFETY: plain COM calls on interfaces held here.
+    let read = || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)?.GetPeakValue()
+    };
+    read().unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

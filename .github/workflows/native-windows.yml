@@ -39,6 +39,8 @@ jobs:
         if: matrix.runner == 'windows-latest'
       - run: cargo test -p secousse-core --lib -- --ignored keeps_the_login
       - run: cargo test --lib -- --ignored --nocapture plays_at_the_rate_asked
+      - run: cargo test --lib -- --ignored --nocapture applies_the_volume
+        if: matrix.runner == 'windows-latest'
 
   # The whole app. Slow, so only when the commit asks for it.
   windows:

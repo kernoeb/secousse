@@ -1083,6 +1083,64 @@ mod tests {
         assert_eq!(e[2].pdt.map(|p| p - e[1].pdt.unwrap()), Some(2000.0));
     }
 
+    /// The same sound at several volumes, set before and while it plays.
+    /// `cargo test --lib -- --ignored --nocapture applies_the_volume`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "plays a live, with sound"]
+    #[allow(clippy::print_stdout, reason = "its results")]
+    fn applies_the_volume() {
+        use super::{demux, get, out, parse_playlist};
+        use std::time::{Duration, Instant};
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        secousse_core::spawn(async move { tx.send(secousse_core::client().get_top_streams(10).await) });
+        let logins: Vec<String> = secousse_core::model::top_streams(&rx.recv().unwrap().unwrap()).into_iter().map(|c| c.login).collect();
+        let segments = logins.iter().find_map(|login| {
+            let v = crate::twitch::variants(login).ok()?.into_iter().find(|v| v.height == 360)?;
+            let list = parse_playlist(&String::from_utf8(get(&v.url).ok()?.0).ok()?);
+            let init = list.iter().find_map(|e| e.map.clone()).and_then(|m| get(&m).ok()).map(|b| b.0);
+            let all: Vec<_> = list.iter().take(4).filter_map(|e| get(&e.url).ok()).map(|b| demux::demux(&b.0, init.as_deref())).collect();
+            (all.len() == 4).then_some(all)
+        });
+        let segments = segments.unwrap();
+        let video = segments.iter().find_map(|s| s.video.as_ref()).and_then(out::Format::video).unwrap();
+        let audio = segments.iter().find_map(|s| s.audio.as_ref()).and_then(out::Format::audio).unwrap();
+        let mut frames: Vec<_> = segments.iter().flat_map(|s| &s.frames).collect();
+        let first = frames.iter().filter(|f| f.video).map(|f| f.dts).fold(f64::MAX, f64::min);
+        frames.retain(|f| f.dts >= first);
+        frames.sort_by(|a, b| a.dts.total_cmp(&b.dts));
+
+        // The mean level of the clock's seconds 1 to 5.
+        let level = |before: f32, after: Option<f32>| {
+            let (player, _host) = out::Output::new();
+            player.set_size(640, 360);
+            player.set_volume(before);
+            for f in &frames {
+                if f.video { player.show(f, &video, -first) } else { player.play(&[f], &audio, -first) }
+            }
+            player.set_rate(1.0, Some(0.0));
+            let begin = Instant::now();
+            let (mut sum, mut n, mut then) = (0.0_f32, 0.0_f32, after);
+            while player.clock() < 5.0 && begin.elapsed() < Duration::from_secs(15) {
+                if player.clock() > 0.5 && let Some(v) = then.take() {
+                    player.set_volume(v);
+                }
+                if player.clock() > 1.0 {
+                    sum += out::sound_level();
+                    n += 1.0;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!("volume {before} then {after:?}: level {:.4} over {n} readings", sum / n.max(1.0));
+            sum / n.max(1.0)
+        };
+        let (loud, low, lowered) = (level(0.3, None), level(0.001, None), level(0.3, Some(0.001)));
+        assert!(loud > 0.0, "no sound");
+        assert!(low < loud * 0.3, "set before: {low} against {loud}");
+        assert!(lowered < loud * 0.3, "set while playing: {lowered} against {loud}");
+    }
+
     /// The Windows player alone on a live's segments: how long it takes to
     /// open, and whether it plays at the rate asked for.
     /// `cargo test --lib -- --ignored --nocapture plays_at_the_rate_asked`.
