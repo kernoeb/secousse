@@ -46,6 +46,11 @@ pub struct Idle {
     still: Signal<u32>,
 }
 
+/// `SECOUSSE_KEEP_CONTROLS`: once shown they stay, for the tests.
+fn kept() -> bool {
+    std::env::var_os("SECOUSSE_KEEP_CONTROLS").is_some()
+}
+
 impl Idle {
     pub fn new() -> Self {
         Idle { active: signal(false), moved: signal(false), still: signal(0) }
@@ -71,8 +76,7 @@ impl Idle {
             } else {
                 self.still.update(|n| *n += 1);
             }
-            // SECOUSSE_KEEP_CONTROLS: for tests.
-            if self.still.get_untracked() >= IDLE_TICKS && std::env::var_os("SECOUSSE_KEEP_CONTROLS").is_none() {
+            if self.still.get_untracked() >= IDLE_TICKS && !kept() {
                 self.active.set(false);
             } else {
                 self.tick();
@@ -81,6 +85,9 @@ impl Idle {
     }
 
     pub fn reset(self) {
+        if kept() {
+            return;
+        }
         self.active.set(false);
     }
 }
