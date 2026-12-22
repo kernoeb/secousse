@@ -21,6 +21,7 @@ mod state;
 mod style;
 mod time;
 mod twitch;
+mod update;
 mod widgets;
 
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
@@ -60,6 +61,7 @@ pub fn App() -> impl IntoElement {
     if cfg!(target_os = "macos") {
         menu::install();
     }
+    update::start();
     let hub = chat::Hub::new(ctx);
     let full = ctx.fullscreen;
     let content = move || {

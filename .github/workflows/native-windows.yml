@@ -214,3 +214,29 @@ jobs:
           path: ${{ runner.temp }}/Secousse-macos-arm64.dmg
           archive: false
           if-no-files-found: error
+
+  # An installed app updates itself, from a server on the same machine.
+  update:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[update]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.10.1
+      - run: tools/update-test.sh

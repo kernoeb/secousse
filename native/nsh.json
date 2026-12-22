@@ -12,6 +12,10 @@
     "windows": "assets/icon.png"
   },
   "singleInstance": true,
+  "updater": {
+    "url": "https://github.com/kernoeb/secousse/releases/latest/download/native.json",
+    "publicKey": "byLNrA5+WEkIw2C2/KYHBUu/eGx3iFkXxJ3CVKBh/nw="
+  },
   "application": {
     "quitMode": "lastWindowClosed"
   }
