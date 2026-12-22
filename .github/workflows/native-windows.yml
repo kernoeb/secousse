@@ -146,9 +146,10 @@ jobs:
           if ($failed) { exit 1 }
 
   # The same for Apple Silicon Macs. Signed ad hoc: macOS warns at first open.
+  # Built on Intel: GitHub often has no Apple Silicon machine free.
   package-macos:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') }}
-    runs-on: macos-26
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[macos]') }}
+    runs-on: macos-26-intel
     timeout-minutes: 60
     defaults:
       run:
@@ -156,6 +157,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
@@ -170,20 +173,12 @@ jobs:
           ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
           hdiutil create -volname Secousse -srcfolder "$RUNNER_TEMP/dmg" -format UDZO "$RUNNER_TEMP/Secousse-macos-arm64.dmg"
           ls -l "$RUNNER_TEMP"/*.dmg
-      - name: Install, start
+      - name: Check
         run: |
           hdiutil attach "$RUNNER_TEMP/Secousse-macos-arm64.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/mnt"
-          ditto "$RUNNER_TEMP/mnt/Secousse.app" /Applications/Secousse.app
-          codesign --verify --deep --strict /Applications/Secousse.app
-          du -sh /Applications/Secousse.app
-          /Applications/Secousse.app/Contents/MacOS/* &
-          pid=$!
-          sleep 20
-          kill -0 "$pid" || { echo '::error::the app stopped'; exit 1; }
-          kill "$pid"
-          log="$HOME/Library/Logs/com.kernoeb.secousse/secousse.log"
-          grep -v device_id "$log" | tail -20
-          if grep -q 'image failed' "$log"; then echo '::error::images failed'; exit 1; fi
+          codesign --verify --deep --strict "$RUNNER_TEMP/mnt/Secousse.app"
+          lipo "$RUNNER_TEMP/mnt/Secousse.app/Contents/MacOS/Secousse" -verify_arch arm64
+          du -sh "$RUNNER_TEMP/mnt/Secousse.app"
       - uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/Secousse-macos-arm64.dmg
