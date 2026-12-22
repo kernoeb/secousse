@@ -9,6 +9,7 @@ cp nsh.json "$work/nsh.json"
 server=
 trap 'cp "$work/nsh.json" nsh.json; [ -z "$server" ] || kill "$server"' EXIT
 
+python=$(command -v python3 || command -v python)
 nsh keygen "$work/key" >/dev/null
 case "$(uname)" in
   Darwin) os=macos; sign=(--sign -); ext=tar.gz ;;
@@ -39,7 +40,7 @@ else
   setup=$(ls "$work"/0.0.1/*-setup.exe)
   "$setup" //VERYSILENT //SUPPRESSMSGBOXES //NORESTART
   app="$(cygpath -u "$LOCALAPPDATA")/Programs/Secousse"; exe="$app/Secousse.exe"
-  unzip -q "$work"/feed/*.zip -d "$work/new"; new=$(dirname "$(find "$work/new" -name Secousse.exe | head -1)")
+  "$python" -m zipfile -e "$work"/feed/*.zip "$work/new"; new=$(dirname "$(find "$work/new" -name Secousse.exe | head -1)")
   export SECOUSSE_DATA_DIR="$(cygpath -w "$work/data")"
 fi
 mkdir "$work/data"
@@ -66,7 +67,6 @@ quit() {
 is_new() { diff -rq -x 'unins*' "$new" "$app"; }
 updates() { grep -i 'updat' "$log" || true; }
 
-python=$(command -v python3 || command -v python)
 "$python" -m http.server "$port" --bind 127.0.0.1 --directory "$work/feed" >/dev/null 2>&1 &
 server=$!
 sleep 2
