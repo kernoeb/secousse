@@ -1,6 +1,7 @@
-name: Native app on Windows
+name: Native app
 
-# Builds and tests `native/` on real Windows. Publishes nothing.
+# Tests `native/` on Windows, and builds the macOS and Windows downloads.
+# Releases nothing.
 on:
   push:
     branches: [feat/native-nsh]
@@ -121,11 +122,10 @@ jobs:
       - run: nsh package --target windows
       - uses: actions/upload-artifact@v7
         with:
-          name: Secousse-windows-x64
-          path: |
-            native/.nsh/out/*-setup.exe
-            native/.nsh/out/*.zip
+          path: native/.nsh/out/*-setup.exe
+          archive: false
           include-hidden-files: true
+          if-no-files-found: error
       - name: Size, install, start
         shell: pwsh
         run: |
@@ -144,3 +144,48 @@ jobs:
           if (Select-String -Quiet 'image failed' "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log") { Write-Host '::error::images failed'; $failed = $true }
           Get-Content "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log" | Select-String -NotMatch device_id | Select-Object -Last 20
           if ($failed) { exit 1 }
+
+  # The same for Apple Silicon Macs. Signed ad hoc: macOS warns at first open.
+  package-macos:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.10.1
+      - run: nsh package --target macos --arch arm64 --sign - -o "$RUNNER_TEMP/out"
+      - name: Disk image
+        run: |
+          mkdir "$RUNNER_TEMP/dmg"
+          ditto "$RUNNER_TEMP/out/Secousse.app" "$RUNNER_TEMP/dmg/Secousse.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          hdiutil create -volname Secousse -srcfolder "$RUNNER_TEMP/dmg" -format UDZO "$RUNNER_TEMP/Secousse-macos-arm64.dmg"
+          ls -l "$RUNNER_TEMP"/*.dmg
+      - name: Install, start
+        run: |
+          hdiutil attach "$RUNNER_TEMP/Secousse-macos-arm64.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/mnt"
+          ditto "$RUNNER_TEMP/mnt/Secousse.app" /Applications/Secousse.app
+          codesign --verify --deep --strict /Applications/Secousse.app
+          du -sh /Applications/Secousse.app
+          /Applications/Secousse.app/Contents/MacOS/* &
+          pid=$!
+          sleep 20
+          kill -0 "$pid" || { echo '::error::the app stopped'; exit 1; }
+          kill "$pid"
+          log="$HOME/Library/Logs/com.kernoeb.secousse/secousse.log"
+          grep -v device_id "$log" | tail -20
+          if grep -q 'image failed' "$log"; then echo '::error::images failed'; exit 1; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/Secousse-macos-arm64.dmg
+          archive: false
+          if-no-files-found: error
