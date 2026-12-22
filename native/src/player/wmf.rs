@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nsh_platform_windows::Placement;
 use windows::Foundation::{IReference, PropertyValue, Rect, TimeSpan, TypedEventHandler};
@@ -336,6 +336,7 @@ impl Engine {
         }))?;
         let since = Arc::clone(&screen);
         player.MediaOpened(&TypedEventHandler::<MediaPlayer, IInspectable>::new(move |_, _| {
+            READY.store(true, Ordering::SeqCst);
             if let Some(at) = *lock(&since.opened) {
                 log::info!("source open after {} ms", at.elapsed().as_millis());
             }
@@ -563,17 +564,32 @@ impl Output {
     }
 }
 
+/// The system's media components are loaded: a source opens at once.
+static READY: AtomicBool = AtomicBool::new(false);
+
+pub fn ready() -> bool {
+    READY.load(Ordering::SeqCst)
+}
+
 /// Opens and drops a player that plays nothing: the first one of the app
-/// spends over a second loading the system's media components.
+/// spends from one to several seconds loading the system's media components.
 pub fn warm_up() {
     std::thread::spawn(|| {
+        // However it ends, the lives must not wait for it any longer.
+        let begin = Instant::now();
+        let done = || READY.store(true, Ordering::SeqCst);
         let (out, _) = Output::new();
-        let Ok(engine) = &out.engine else { return };
+        let Ok(engine) = &out.engine else { return done() };
         lock(&engine.formats).1 = Some(Format::Audio { sample_rate: 48_000, channels: 2 });
         if let Err(e) = engine.open(0.0).and_then(|()| engine.player.Play()) {
             log::warn!("player warm-up: {e}");
+            return done();
         }
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        while !ready() && !out.failed() && begin.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        log::info!("player ready after {} ms", begin.elapsed().as_millis());
+        done();
     });
 }
 

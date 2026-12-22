@@ -38,6 +38,10 @@ pub fn on_main(f: impl FnOnce() + Send + 'static) {
 /// Nothing to load ahead: a player starts at once.
 pub fn warm_up() {}
 
+pub fn ready() -> bool {
+    true
+}
+
 /// The view that shows the picture.
 pub struct Host(Retained<NSView>);
 

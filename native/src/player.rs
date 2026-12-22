@@ -405,6 +405,16 @@ fn get(url: &str) -> Result<(Vec<u8>, f64), twitch::Error> {
     Err(last.unwrap_or_else(|| "request failed".into()))
 }
 
+/// The system's player opens at once. `SECOUSSE_SLOW_OPEN=<ms>`: not before
+/// that long after the first live, as on a PC that has played nothing yet.
+fn ready() -> bool {
+    static SLOW: std::sync::LazyLock<Option<(std::time::Instant, Duration)>> = std::sync::LazyLock::new(|| {
+        let ms = std::env::var("SECOUSSE_SLOW_OPEN").ok()?.parse().ok()?;
+        Some((std::time::Instant::now(), Duration::from_millis(ms)))
+    });
+    out::ready() && SLOW.is_none_or(|(since, wait)| since.elapsed() >= wait)
+}
+
 /// Puts frames on our clock and hands them to the renderers. Our clock keeps
 /// Twitch's own timeline, offset once, so audio and video stay seamless
 /// across segments; a discontinuity or a jump re-anchors it.
@@ -472,6 +482,11 @@ impl Placer {
             self.offset = Some(shift);
             self.shift = Some(shift);
             self.segment_first = first;
+            // The live moves on while the system's player loads: only the
+            // newest segment is worth keeping for the start.
+            if !tl.started && !av.vod.active() && !ready() && tl.begin.take().is_some() {
+                av.out.flush();
+            }
             if let Some(pdt) = entry.pdt {
                 tl.edge_gaps.push_back((first_byte - pdt) / 1000.0);
                 if tl.edge_gaps.len() > 15 {
@@ -504,10 +519,11 @@ impl Placer {
             // Start once a cushion is buffered: frames now arrive as they are
             // encoded, so starting on the first one leaves nothing for jitter.
             let begin = *tl.begin.get_or_insert(self.segment_first + shift);
-            if !tl.started {
+            let ready = tl.started || av.vod.active() || ready();
+            if !tl.started && ready {
                 av.out.prepare(begin);
             }
-            if !tl.started && self.ours - begin >= START_CUSHION + av.extra() {
+            if !tl.started && ready && self.ours - begin >= START_CUSHION + av.extra() {
                 tl.started = true;
                 av.set_rate(1.0, Some(begin));
             }
