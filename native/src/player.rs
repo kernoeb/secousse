@@ -72,6 +72,8 @@ struct Av {
     /// Paused by the user: the feed is stopped and the control thread
     /// leaves the rate at 0.
     paused: AtomicBool,
+    /// The newest piece fetched is an ad's: running dry is no network trouble.
+    in_ad: AtomicBool,
     /// A quality the user picked: adaptive bitrate leaves it alone.
     pinned: AtomicBool,
     /// The `quality` prop: null for auto, a height, or a rendition's name.
@@ -144,6 +146,7 @@ impl SbufPlayer {
             switched_at: AtomicU64::new(0),
             vod: vod::State::default(),
             paused: AtomicBool::new(false),
+            in_ad: AtomicBool::new(false),
             pinned: AtomicBool::new(false),
             want: Mutex::new(JsonValue::Null),
         });
@@ -265,13 +268,15 @@ struct Entry {
     map: Option<String>,
     /// `#EXT-X-DISCONTINUITY` before it: a new timeline (ad ↔ live).
     discontinuity: bool,
+    /// A piece of an ad, which Twitch titles "Amazon".
+    ad: bool,
 }
 
 fn parse_playlist(text: &str) -> Vec<Entry> {
     let mut seq = 0u64;
     let mut out = Vec::new();
     let (mut pdt, mut map, mut duration) = (None, None, 2.0_f64);
-    let mut discontinuity = false;
+    let (mut discontinuity, mut ad) = (false, false);
     for line in text.lines() {
         if line.starts_with("#EXT-X-DISCONTINUITY") && !line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE") {
             discontinuity = true;
@@ -283,13 +288,15 @@ fn parse_playlist(text: &str) -> Vec<Entry> {
             map = m.split('"').next().map(str::to_owned);
         } else if let Some(d) = line.strip_prefix("#EXTINF:") {
             duration = d.split(',').next().and_then(|d| d.parse().ok()).unwrap_or(duration);
+            ad = d.split_once(',').is_some_and(|(_, title)| title.starts_with("Amazon"));
         } else if let Some(url) = line.strip_prefix("#EXT-X-TWITCH-PREFETCH:") {
-            // Being encoded now: it starts where the last one ended.
-            out.push(Entry { seq, url: url.to_owned(), pdt, map: map.clone(), discontinuity: std::mem::take(&mut discontinuity) });
+            // Being encoded now: it starts where the last one ended. An ad has none.
+            ad = false;
+            out.push(Entry { seq, url: url.to_owned(), pdt, map: map.clone(), discontinuity: std::mem::take(&mut discontinuity), ad });
             seq += 1;
             pdt = pdt.map(|p| p + duration * 1000.0);
         } else if !line.starts_with('#') && !line.is_empty() {
-            out.push(Entry { seq, url: line.to_owned(), pdt, map: map.clone(), discontinuity: std::mem::take(&mut discontinuity) });
+            out.push(Entry { seq, url: line.to_owned(), pdt, map: map.clone(), discontinuity: std::mem::take(&mut discontinuity), ad });
             seq += 1;
             pdt = pdt.map(|p| p + duration * 1000.0);
         }
@@ -487,6 +494,10 @@ impl Placer {
             if !tl.started && !av.vod.active() && !ready() && tl.begin.take().is_some() {
                 av.out.flush();
             }
+            // An ad's dates are not the live's.
+            if entry.discontinuity {
+                tl.edge_gaps.clear();
+            }
             if let Some(pdt) = entry.pdt {
                 tl.edge_gaps.push_back((first_byte - pdt) / 1000.0);
                 if tl.edge_gaps.len() > 15 {
@@ -649,7 +660,10 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
         // else the newest: frames from it arrive as they are made.
         let live_edge = || {
             let prefetch = text.matches("#EXT-X-TWITCH-PREFETCH:").count() as u64;
-            entries.last().map_or(0, |e| e.seq.saturating_sub(prefetch.saturating_sub(1)))
+            // An ad comes in whole pieces, and the live after it a piece late:
+            // one more bridges that.
+            let back = if entries.last().is_some_and(|e| e.ad) { 1 } else { prefetch.saturating_sub(1) };
+            entries.last().map_or(0, |e| e.seq.saturating_sub(back))
         };
         // Fell out of the playlist's window (a long stall): back to live.
         if let (Some(n), Some(oldest)) = (next, entries.first().map(|e| e.seq))
@@ -671,6 +685,11 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
             if !current() {
                 return Ok(());
             }
+            // A mid-roll's first pieces come together: the last two are enough.
+            if entry.ad && entry.seq + 1 < newest {
+                next = Some(entry.seq + 1);
+                continue;
+            }
             // Far more buffered than a segment needs (after a freeze, an ad, a
             // stall): skip to the newest segment and restart on its keyframe.
             // Moving the clock instead freezes the picture until a keyframe.
@@ -678,7 +697,8 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
                 let tl = av.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 tl.started.then(|| tl.end - av.clock())
             };
-            if buffered.is_some_and(|b| b > placer.last_segment + 2.5) {
+            // Not around an ad, whose last piece is short.
+            if !entry.ad && !entry.discontinuity && buffered.is_some_and(|b| b > placer.last_segment + 2.5) {
                 if entry.seq < newest {
                     log::debug!("segment {} skipped: {:.1} s buffered", entry.seq, buffered.unwrap_or(0.0));
                     next = Some(entry.seq + 1);
@@ -712,6 +732,7 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
                 init = Some((map.clone(), get(map)?.0));
             }
             next = Some(entry.seq + 1);
+            av.in_ad.store(entry.ad, Ordering::SeqCst);
             processed += 1;
             let (mut reader, first_byte) = match open(&entry.url) {
                 Ok(r) => r,
@@ -867,6 +888,7 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
             // shortfall with the buffer under target counts.
             if since_switch > 8000.0
                 && now - outage_ms > 8000.0
+                && !av.in_ad.load(Ordering::SeqCst)
                 && arrival.is_some_and(|a| a < 0.8)
                 && ahead < START_CUSHION + av.extra() + 0.5
                 && level + 1 < count
@@ -912,9 +934,10 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
             if !stalled && ahead < 0.05 {
                 // Two stalls within 30 s on one rendition: it does not fit the
                 // link, whatever the average says (keyframe bursts).
-                let outage = now - outage_ms < 3000.0;
+                let in_ad = av.in_ad.load(Ordering::SeqCst);
+                let outage = in_ad || now - outage_ms < 3000.0;
                 if outage {
-                    log::info!("stall after a network outage: keeping the quality");
+                    log::info!("stall after {}: keeping the quality", if in_ad { "an ad" } else { "a network outage" });
                 }
                 if !outage
                     && now - last_stall_ms < 30_000.0
@@ -929,7 +952,9 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
                 last_stall_ms = now;
                 stalled = true;
                 stalls += 1;
-                av.set_extra((av.extra() + 0.5).min(3.0));
+                if !in_ad {
+                    av.set_extra((av.extra() + 0.5).min(3.0));
+                }
                 tick = 0;
                 log::info!("stall: buffer target now +{:.1} s", av.extra());
                 av.set_rate(0.0, None);
@@ -946,7 +971,9 @@ fn start_control(av: Arc<Av>, context: ComponentContext) {
             }
             if !stalled {
                 let low = recent.iter().copied().fold(f64::INFINITY, f64::min);
-                let want: f32 = if recent.len() >= window && low > margin + av.extra() + 0.25 { 1.05 } else { 1.0 };
+                // What an ad has in hand bridges the wait for the live after it.
+                let late = recent.len() >= window && low > margin + av.extra() + 0.25 && !av.in_ad.load(Ordering::SeqCst);
+                let want: f32 = if late { 1.05 } else { 1.0 };
                 if (av.rate() - want).abs() > 0.001 {
                     av.set_rate(want, None);
                 }
@@ -1081,6 +1108,7 @@ mod tests {
         assert_eq!(e[2].url, "https://a/next.ts");
         // The prefetch segment starts where the last one ended.
         assert_eq!(e[2].pdt.map(|p| p - e[1].pdt.unwrap()), Some(2000.0));
+        assert_eq!(e.iter().map(|e| e.ad).collect::<Vec<_>>(), [true, false, false]);
     }
 
     /// The same sound at several volumes, set before and while it plays.

@@ -33,6 +33,10 @@ pub struct Variant {
 
 /// The variants of `login`'s live stream, best first.
 pub fn variants(login: &str) -> Result<Vec<Variant>, Error> {
+    // SECOUSSE_REPLAY=<playlist URL>: plays that instead, for the tests.
+    if let Ok(url) = std::env::var("SECOUSSE_REPLAY") {
+        return Ok(vec![Variant { name: "replay".into(), url, bandwidth: 0, height: 0 }]);
+    }
     let payload = serde_json::json!({
         "operationName": "PlaybackAccessToken",
         "variables": {

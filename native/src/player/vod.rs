@@ -181,7 +181,7 @@ fn parse(text: &str, url: &str) -> Playlist {
             duration = d.split(',').next().and_then(|d| d.trim().parse().ok());
         } else if !line.starts_with('#') && !line.is_empty() {
             let d = duration.take().unwrap_or(10.0);
-            let entry = Entry { seq, url: resolve(url, line), pdt: None, map: map.clone(), discontinuity: std::mem::take(&mut discontinuity) };
+            let entry = Entry { seq, url: resolve(url, line), pdt: None, map: map.clone(), discontinuity: std::mem::take(&mut discontinuity), ad: false };
             segments.push(Segment { entry, start, duration: d });
             start += d;
             seq += 1;
