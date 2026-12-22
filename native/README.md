@@ -8,6 +8,10 @@ A native macOS version of Secousse built with [NSH](https://nsh.dev), with no we
 cargo run --release
 ```
 
+## Downloads
+
+A push whose commit message holds `[package]` builds the macOS `.dmg` and the Windows installer on GitHub (`[macos]`: the `.dmg` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `native/` or the workflow itself.
+
 ## Logs
 
 The app logs at info level (`RUST_LOG` overrides it) to stderr and to `~/Library/Logs/com.kernoeb.secousse/secousse.log`. At 5 MB the file becomes `secousse.old.log` and a new one starts. With `SECOUSSE_DATA_DIR`, the log goes to its `logs` folder.
