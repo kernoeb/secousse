@@ -87,6 +87,14 @@ fn vod_usher_url(vod_id: &str, token: &AccessToken) -> String {
     format!("https://usher.ttvnw.net/vod/{}.m3u8?allow_source=true&sig={}&token={}", urlencoding::encode(vod_id), token.signature, urlencoding::encode(&token.value))
 }
 
+/// Where Twitch's page sends its events, from its settings file.
+fn report_url(settings: &str) -> Option<&str> {
+    ["\"beacon_url\":\"", "\"spade_url\":\""].iter().find_map(|key| {
+        let url = settings.split_once(key)?.1.split_once('"')?.0;
+        url.starts_with("https://").then_some(url)
+    })
+}
+
 impl TwitchClient {
     #[must_use]
     pub fn new(access_token: Option<String>, device_id: Option<String>) -> Self {
@@ -516,33 +524,26 @@ impl TwitchClient {
         let res = self.client.get(&url).send().await?.text().await?;
 
         let settings_re = regex::Regex::new(r"https://[\w.]+/config/settings\..+?\.js")?;
-        let settings_url = settings_re.find(&res).map(|m| m.as_str());
+        let settings_url = settings_re.find(&res).ok_or_else(|| anyhow::anyhow!("no settings file in the channel's page"))?;
+        let settings = self.client.get(settings_url.as_str()).send().await?.text().await?;
+        let report_url = report_url(&settings).ok_or_else(|| anyhow::anyhow!("no report address in Twitch's settings"))?;
 
-        if let Some(s_url) = settings_url {
-            let s_res = self.client.get(s_url).send().await?.text().await?;
-            let spade_re = regex::Regex::new(r#""(?:beacon_url|spade_url)":"(.*?)"#)?;
-            let spade_url = spade_re.captures(&s_res).and_then(|c| c.get(1)).map(|m| m.as_str());
-
-            if let Some(sp_url) = spade_url {
-                let body = serde_json::json!({
-                    "event": "minute-watched",
-                    "properties": {
-                        "channel_id": channel_id,
-                        "broadcast_id": stream_id,
-                        "player": "site",
-                        "user_id": user_id.parse::<u64>().unwrap_or(0)
-                    }
-                })
-                .to_string();
-
-                let data = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, body);
-                let payload = format!("data={data}");
-
-                self.client.post(sp_url).header("Content-Type", "application/x-www-form-urlencoded").body(payload).send().await?;
-
-                info!("Sent Spade minute-watched event for {channel_login}");
+        let body = serde_json::json!({
+            "event": "minute-watched",
+            "properties": {
+                "channel_id": channel_id,
+                "broadcast_id": stream_id,
+                "player": "site",
+                "user_id": user_id.parse::<u64>().unwrap_or(0)
             }
-        }
+        })
+        .to_string();
+        let data = base64::Engine::encode(&base64::prelude::BASE64_STANDARD, body);
+        let form = format!("data={}", urlencoding::encode(&data));
+        let post = self.client.post(report_url).header("Content-Type", "application/x-www-form-urlencoded").body(form);
+        post.send().await?.error_for_status()?;
+
+        info!("Sent Spade minute-watched event for {channel_login}");
         Ok(())
     }
 
@@ -740,6 +741,14 @@ impl TwitchClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_report_address() {
+        let settings = r#"{"beacon_url":"https://beacon.twitch.tv/track","spade_url":"https://spade.twitch.tv/track","use_beacon_url":true}"#;
+        assert_eq!(report_url(settings), Some("https://beacon.twitch.tv/track"));
+        assert_eq!(report_url(r#"{"spade_url":"https://spade.twitch.tv/track"}"#), Some("https://spade.twitch.tv/track"));
+        assert_eq!(report_url(r#"{"use_beacon_url":true}"#), None);
+    }
 
     #[test]
     fn forbidden_token_is_detected() {
