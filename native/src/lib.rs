@@ -56,7 +56,10 @@ pub fn App() -> impl IntoElement {
     let ctx = Ctx::new();
     i18n::set(ctx.prefs.with_untracked(|p| i18n::Lang::from_code(&p.language)));
     ctx.start();
-    menu::install();
+    // Only macOS has a menu bar, as in the Tauri app.
+    if cfg!(target_os = "macos") {
+        menu::install();
+    }
     let hub = chat::Hub::new(ctx);
     let full = ctx.fullscreen;
     let content = move || {

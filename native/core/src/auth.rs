@@ -142,4 +142,16 @@ mod tests {
         assert_eq!(callback_token("GET /callback?token=short HTTP/1.1\r\n"), None);
         assert_eq!(callback_token("GET /callback?token=abc%0D%0Adefghijk HTTP/1.1\r\n"), None);
     }
+
+    /// Writes to the machine's real login: only on a throwaway one.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "replaces the stored login"]
+    fn keeps_the_login() {
+        assert!(std::env::var_os("CI").is_some(), "not on a user's machine");
+        super::store_token(Some("a-login-for-the-test"));
+        assert_eq!(super::stored_token().as_deref(), Some("a-login-for-the-test"));
+        super::store_token(None);
+        assert_eq!(super::stored_token(), None);
+    }
 }
