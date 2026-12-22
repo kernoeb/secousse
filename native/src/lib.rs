@@ -119,8 +119,11 @@ pub fn App() -> impl IntoElement {
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;
     bar.height = Some(px(navbar::HEIGHT));
-    // The traffic lights, centred in the 48-point bar.
-    bar.controls_offset = Some(point(Points(18.0), Points(17.0)));
+    // The traffic lights, centred in the 48-point bar. Windows' buttons fill
+    // the corner: an offset would shrink them.
+    if cfg!(target_os = "macos") {
+        bar.controls_offset = Some(point(Points(18.0), Points(17.0)));
+    }
     let mut attributes = WindowAttributes::default();
     attributes.title_bar = Some(bar);
     attributes.min_size = Some(Some(size(px(900.0), px(700.0))));

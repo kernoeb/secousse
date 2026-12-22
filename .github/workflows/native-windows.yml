@@ -139,11 +139,39 @@ jobs:
           $app = Start-Process $exe.FullName -PassThru
           Start-Sleep 20
           if ($app.HasExited) { throw "the app stopped: $($app.ExitCode)" }
+          # The mouse on the close button: it must fill the window's corner.
+          Add-Type -ReferencedAssemblies System.Drawing.Common,System.Drawing.Primitives,System.Private.Windows.GdiPlus,System.Private.Windows.Core @'
+          using System; using System.Drawing; using System.Runtime.InteropServices;
+          public class Win {
+            public struct R { public int l, t, r, b; }
+            [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+            [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+            [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+            public static void Hover(IntPtr h) { GetWindowRect(h, out var r); SetCursorPos(r.r - 30, r.t + 24); mouse_event(1, 1, 1, 0, UIntPtr.Zero); }
+            public static void Shot(IntPtr h, string file) {
+              GetWindowRect(h, out var r);
+              using var b = new Bitmap(r.r - r.l, r.b - r.t);
+              using (var g = Graphics.FromImage(b)) { var dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
+              b.Save(file);
+            }
+          }
+          '@
+          $app.Refresh()
+          [Win]::Hover($app.MainWindowHandle)
+          Start-Sleep 1
+          [Win]::Shot($app.MainWindowHandle, "$PWD\package.png")
           Stop-Process $app
           # A build can lack what loads or decodes the web's images.
           if (Select-String -Quiet 'image failed' "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log") { Write-Host '::error::images failed'; $failed = $true }
           Get-Content "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log" | Select-String -NotMatch device_id | Select-Object -Last 20
           if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: package-window
+          path: native/package.png
+          if-no-files-found: warn
 
   # The same for Apple Silicon Macs. Signed ad hoc: macOS warns at first open.
   # Built on Intel: GitHub often has no Apple Silicon machine free.

@@ -64,7 +64,12 @@ fn popout(ctx: Ctx, hub: Hub, login: String) -> nsh_core::element::desktop::Wind
         // The main window's dark bar: the traffic lights sit in the header.
         let mut bar = TitleBarOptions::default();
         bar.style = TitleBarStyle::Hidden;
-        bar.controls_offset = Some(point(Points(18.0), Points((HEADER_HEIGHT - 14.0) / 2.0)));
+        if cfg!(target_os = "macos") {
+            bar.controls_offset = Some(point(Points(18.0), Points((HEADER_HEIGHT - 14.0) / 2.0)));
+        } else {
+            // Windows' buttons are as tall as the header.
+            bar.height = Some(px(HEADER_HEIGHT));
+        }
         a.title_bar = Some(bar);
         a
     };
