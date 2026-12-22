@@ -1079,7 +1079,9 @@ mod tests {
         use std::time::{Duration, Instant};
 
         env_logger::Builder::new().filter_level(log::LevelFilter::Info).target(env_logger::Target::Stdout).init();
-        let logins = ["zackrawrr", "hasanabi", "jynxzi", "gotaga", "kaicenat", "stableronaldo", "lacy", "bratishkinoff"];
+        let (tx, rx) = std::sync::mpsc::channel();
+        secousse_core::spawn(async move { tx.send(secousse_core::client().get_top_streams(10).await) });
+        let logins: Vec<String> = secousse_core::model::top_streams(&rx.recv().unwrap().unwrap()).into_iter().map(|c| c.login).collect();
         let load = |height: u32| {
             logins.iter().find_map(|login| {
                 let v = crate::twitch::variants(login).ok()?.into_iter().find(|v| v.height == height)?;

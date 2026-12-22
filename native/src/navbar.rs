@@ -14,6 +14,11 @@ use crate::widgets::{Actions, avatar, channel_actions, icon, live_dot, lucide, p
 
 /// The macOS traffic lights sit in the bar: its content starts after them.
 pub const CONTROLS_INSET: f32 = 90.0;
+/// Windows draws its three buttons over the bar's right end, 46 points each.
+#[cfg(windows)]
+pub const BUTTONS_INSET: f32 = 3.0 * 46.0;
+#[cfg(not(windows))]
+pub const BUTTONS_INSET: f32 = 0.0;
 pub const HEIGHT: f32 = 48.0;
 
 pub fn navbar(ctx: Ctx) -> View {
@@ -24,7 +29,7 @@ pub fn navbar(ctx: Ctx) -> View {
         .items_center()
         .justify_between()
         .pl(px(if cfg!(target_os = "macos") { CONTROLS_INSET } else { 16.0 }))
-        .pr(px(16.0))
+        .pr(px(16.0 + BUTTONS_INSET))
         .bg(c(SURFACE_ALT))
         .border_b_1()
         .border_color(c(BORDER))
