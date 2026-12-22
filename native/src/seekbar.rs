@@ -416,8 +416,10 @@ fn button(content: View, hint: impl Fn() -> String + 'static, on_press: impl Fn(
 }
 
 /// Back 30 and 10 s; while rewound, forward 10 s, how far behind, and live.
-pub fn buttons(rw: Rewind) -> View {
-    let back = |seconds: u32| {
+/// Only the way back to live without room for `skips`: the timeline and the
+/// arrow keys do the rest.
+pub fn buttons(rw: Rewind, skips: Memo<bool>) -> View {
+    let back = move |seconds: u32| {
         button(
             view().flex_row().items_center().gap(px(2.0)).child(lucide(Lucide::RotateCcw, 16.0, WHITE)).child(label(seconds.to_string(), 12.0, WHITE)),
             move || tf("player.rewind", &[("seconds", &seconds.to_string())]),
@@ -429,8 +431,7 @@ pub fn buttons(rw: Rewind) -> View {
         .flex_row()
         .items_center()
         .gap(px(4.0))
-        .child(back(30))
-        .child(back(10))
+        .child(dynamic(move || skips.get().then(|| view().flex_row().items_center().gap(px(4.0)).child(back(30)).child(back(10)))))
         .child(dynamic(move || {
             rw.rewound().then(|| {
                 let behind_now = move || rw.broadcast().map_or(String::new(), |b| behind(rw.elapsed(&b) - rw.position.get()));
@@ -438,12 +439,20 @@ pub fn buttons(rw: Rewind) -> View {
                     .flex_row()
                     .items_center()
                     .gap(px(4.0))
-                    .child(button(
-                        view().flex_row().items_center().gap(px(2.0)).child(label("10", 12.0, WHITE)).child(lucide(Lucide::RotateCw, 16.0, WHITE)),
-                        || tf("player.forward", &[("seconds", "10")]),
-                        move || rw.skip(SKIP),
-                    ))
-                    .child(text(behind_now).text_size(px(12.0)).text_color(c(WHITE)).px(px(4.0)))
+                    .child(dynamic(move || {
+                        skips.get().then(|| {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(button(
+                                    view().flex_row().items_center().gap(px(2.0)).child(label("10", 12.0, WHITE)).child(lucide(Lucide::RotateCw, 16.0, WHITE)),
+                                    || tf("player.forward", &[("seconds", "10")]),
+                                    move || rw.skip(SKIP),
+                                ))
+                                .child(text(behind_now).text_size(px(12.0)).text_color(c(WHITE)).px(px(4.0)))
+                        })
+                    }))
                     .child(
                         button(
                             view()

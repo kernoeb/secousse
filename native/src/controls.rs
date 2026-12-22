@@ -19,6 +19,13 @@ use crate::widgets::{avatar, lucide};
 
 /// As the Tauri app's `useIdleTimer(2500)`, in 500 ms ticks.
 const IDLE_TICKS: u32 = 5;
+/// From this width the viewer count and a grid tile's name fit side by side.
+pub const WIDE: f32 = 440.0;
+/// Below this a tile has no room for its name, nor, rewound, for the quality.
+pub const TINY: f32 = 300.0;
+/// The widths the skip buttons need: live, and rewound, when more of them show.
+const SKIPS_LIVE: f32 = 360.0;
+const SKIPS_REWOUND: f32 = 500.0;
 const TICK: Duration = Duration::from_millis(500);
 const SLIDER_WIDTH: f32 = 80.0;
 const THUMB: f32 = 12.0;
@@ -232,8 +239,11 @@ fn live_view(
         let ch = channel.to_owned();
         computed(move || ctx.info.with(|i| i.get(&ch).and_then(|c| c.stream.as_ref().map(|s| s.viewers))))
     };
+    let width = signal(f32::MAX);
+    let wide = computed(move || width.get() >= WIDE);
     view()
         .test_id(&format!("player-{channel}"))
+        .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
@@ -283,14 +293,14 @@ fn live_view(
         }))
         .child(dynamic(move || {
             let n = stream.get()?;
-            show().then(|| live_badge(n, rewound))
+            show().then(|| live_badge(n, rewound, move || !compact.get() || wide.get()))
         }))
-        .child(dynamic(move || show().then(|| controls(ctx, s, force, compact, fullscreen, rewind))))
+        .child(dynamic(move || show().then(|| controls(ctx, s, force, compact, fullscreen, rewind, width))))
         .child(dynamic(move || s.menu.get().then(|| quality_menu(ctx, s))))
 }
 
 /// LIVE and the viewer count, top left; grey with a dim dot while rewound.
-fn live_badge(n: u64, rewound: impl Fn() -> bool + Copy + 'static) -> View {
+fn live_badge(n: u64, rewound: impl Fn() -> bool + Copy + 'static, count: impl Fn() -> bool + 'static) -> View {
     view()
         .absolute()
         .top(px(16.0))
@@ -313,7 +323,9 @@ fn live_badge(n: u64, rewound: impl Fn() -> bool + Copy + 'static) -> View {
                 }))
                 .child(tl("player.live", 12.0, WHITE).font_weight(FontWeight::BOLD)),
         )
-        .child(view().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(move || viewers(n)).text_size(px(12.0)).text_color(c(WHITE))))
+        .child(dynamic(move || {
+            count().then(|| view().test_id("viewer-count").px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(move || viewers(n)).text_size(px(12.0)).text_color(c(WHITE))))
+        }))
 }
 
 /// The list of renditions; the first one also applies the saved height.
@@ -347,6 +359,7 @@ fn controls(
     compact: Memo<bool>,
     fullscreen: impl Fn() -> Option<Signal<bool>> + Copy + 'static,
     rewind: Option<crate::seekbar::Rewind>,
+    width: Signal<f32>,
 ) -> View {
     let set_volume = move |v: f64| {
         // A drag reports every move: only a new step is applied and saved.
@@ -428,7 +441,7 @@ fn controls(
         .child(hint)
         .child(mute)
         .child(slider);
-    let quality = view()
+    let quality = move || view()
         .test_id("quality")
         .flex_row()
         .items_center()
@@ -454,6 +467,8 @@ fn controls(
     });
     // A memo: each info refresh would rebuild the timeline, even under a drag.
     let seekable = rewind.map(|rw| (rw, computed(move || rw.visible())));
+    let tiny = computed(move || width.get() < TINY && rewind.is_some_and(crate::seekbar::Rewind::rewound));
+    let skips = computed(move || width.get() >= if rewind.is_some_and(crate::seekbar::Rewind::rewound) { SKIPS_REWOUND } else { SKIPS_LIVE });
     view()
         .absolute()
         .bottom(px(0.0))
@@ -471,9 +486,9 @@ fn controls(
                 .gap(px(4.0))
                 .child(play)
                 .child(volume)
-                .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| crate::seekbar::buttons(rw)))))
+                .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| crate::seekbar::buttons(rw, skips)))))
                 .child(view().flex_1())
-                .child(quality)
+                .child(dynamic(move || (!tiny.get()).then(quality)))
                 .child(full),
         )
 }

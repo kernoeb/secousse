@@ -96,6 +96,9 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
         },
     );
     let hovered = signal(false);
+    let width = signal(f32::MAX);
+    let tiny = computed(move || width.get() < crate::controls::TINY);
+    let wide = computed(move || width.get() >= crate::controls::WIDE);
     let name = {
         let ch = channel.to_owned();
         move || ctx.info.with(|i| i.get(&ch).map(|c| c.display_name.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| ch.clone())
@@ -103,6 +106,7 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
     let login = channel.to_owned();
     view()
         .test_id(&format!("tile-{channel}"))
+        .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
         .min_w(px(0.0))
         .min_h(px(0.0))
         .bg(c(0))
@@ -120,16 +124,23 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
                 .pointer_events(PointerEvents::None),
         )
         .child(dynamic(move || {
-            let login = login.clone();
+            let (login, name) = (login.clone(), name.clone());
             (multi.get() && hovered.get()).then(|| {
                 view()
                     .absolute()
                     .top(px(8.0))
                     .right(px(8.0))
+                    // After the LIVE badge, and the viewer count when it shows.
+                    .left(move || px(if wide.get() { 250.0 } else { 108.0 }))
+                    .pointer_events(PointerEvents::BoxNone)
                     .flex_row()
                     .items_center()
+                    .justify_end()
                     .gap(px(4.0))
-                    .child(view().px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(name.clone()).text_size(px(12.0)).text_color(c(WHITE))))
+                    .child(dynamic(move || {
+                        let name = name.clone();
+                        (!tiny.get()).then(|| view().flex_shrink(1.0).min_w(px(0.0)).px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(text(name).truncate().text_size(px(12.0)).text_color(c(WHITE))))
+                    }))
                     .child(overlay_button(Lucide::ExternalLink, "actions.popout", ca(0, 0.9), {
                         let login = login.clone();
                         // The window takes the stream: no second copy in the grid.
