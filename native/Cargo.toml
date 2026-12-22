@@ -33,7 +33,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "objc2-core-audio-types"] }
 
 [target.'cfg(windows)'.dependencies]
-nsh-platform-windows = { version = "0.10.1", default-features = false }
+nsh-platform-windows = { version = "0.10.1", default-features = false, features = ["net", "svg", "webp"] }
 # The version of nsh-platform-windows: they share types.
 windows = { version = "0.62.2", features = [
     "Foundation_Collections", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Devices", "Media_MediaProperties", "Media_Playback", "Security_Cryptography", "Storage_Streams",

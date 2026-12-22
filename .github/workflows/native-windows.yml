@@ -140,4 +140,7 @@ jobs:
           Start-Sleep 20
           if ($app.HasExited) { throw "the app stopped: $($app.ExitCode)" }
           Stop-Process $app
+          # A build can lack what loads or decodes the web's images.
+          if (Select-String -Quiet 'image failed' "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log") { Write-Host '::error::images failed'; $failed = $true }
           Get-Content "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log" | Select-String -NotMatch device_id | Select-Object -Last 20
+          if ($failed) { exit 1 }

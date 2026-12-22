@@ -206,6 +206,8 @@ pub struct Hub {
     global_badges: Signal<Rc<HashMap<String, String>>>,
     /// By channel id.
     channels: Signal<HashMap<String, Rc<ChannelSets>>>,
+    /// How wide each emote seen is, by URL: known once its image loaded.
+    emote_widths: Stored<HashMap<String, f32>>,
     /// The app's, which owns these signals: joins and loads run under it.
     owner: Owner,
 }
@@ -231,6 +233,7 @@ impl Hub {
             global_twitch: signal(Rc::default()),
             global_badges: signal(Rc::default()),
             channels: signal(HashMap::new()),
+            emote_widths: stored(HashMap::new()),
             owner: Owner::current(),
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1196,12 +1199,36 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
         body = match part {
             Part::Text(s) => body.child(s),
             Part::Emote { url, .. } => {
-                let img = image(url).h(px(EMOTE_HEIGHT)).mx(px(2.0)).align_middle();
+                let img = emote_image(hub, url);
                 body.child(if deleted { img.grayscale(1.0) } else { img })
             }
         };
     }
     line.child(body)
+}
+
+/// An emote at the height of a line. A remote image has no width until it
+/// loads: it starts square, and later ones at the width it turned out to have.
+fn emote_image(hub: Hub, url: String) -> nsh_core::element::Image {
+    let width = signal(hub.emote_widths.with(|w| w.get(&url).copied()).unwrap_or(EMOTE_HEIGHT));
+    let key = url.clone();
+    image(url).test_id("emote").h(px(EMOTE_HEIGHT)).w(move || px(width.get())).mx(px(2.0)).align_middle().on_load(move |size: &Size<DevicePixels>| {
+        let real = emote_width(size.width.0, size.height.0);
+        hub.emote_widths.with(|w| w.insert(key.clone(), real));
+        if (width.get_untracked() - real).abs() > 0.5 {
+            width.set(real);
+        }
+    })
+}
+
+/// The width of an image of `w` by `h` pixels shown at an emote's height.
+#[allow(clippy::cast_precision_loss, reason = "an image's size")]
+fn emote_width(w: i32, h: i32) -> f32 {
+    if w <= 0 || h <= 0 {
+        return EMOTE_HEIGHT;
+    }
+    // 7TV's widest are 4 to 1.
+    (EMOTE_HEIGHT * w as f32 / h as f32).clamp(1.0, EMOTE_HEIGHT * 4.0)
 }
 
 /// Shows while the pointer is over its row.
@@ -1531,5 +1558,13 @@ mod tests {
         assert_eq!(clock(15, 4, HourCycle::H12), "03:04 PM");
         assert_eq!(clock(0, 30, HourCycle::H12), "12:30 AM");
         assert_eq!(clock(12, 0, HourCycle::H11), "00:00 PM");
+    }
+
+    #[test]
+    fn sizes_an_emote_by_its_image() {
+        assert_eq!(super::emote_width(56, 56), 24.0);
+        assert_eq!(super::emote_width(192, 64), 72.0);
+        assert_eq!(super::emote_width(0, 0), 24.0);
+        assert_eq!(super::emote_width(1000, 10), 96.0);
     }
 }

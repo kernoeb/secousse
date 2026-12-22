@@ -17,6 +17,9 @@ test("shows a live channel's chat", async () => {
   await app.waitUntil(() => app.texts().filter(isTime).length >= 5, { timeout: 30000 });
   await app.wait(3000);
   await app.screenshot("shots/chat.png");
+  // Emotes are drawn: a remote image without a width is laid out at none,
+  // which counts as not on screen.
+  expect(app.count("id:emote")).toBeGreaterThan(5);
 
   await app.scroll("id:chat-list", -400);
   await app.waitUntil(() => app.shows("id:chat-scroll-bottom"), { timeout: 5000 });
