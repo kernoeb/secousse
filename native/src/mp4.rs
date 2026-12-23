@@ -6,8 +6,6 @@ pub struct Track {
     pub id: u32,
     pub timescale: u32,
     pub video: bool,
-    /// Sample entry fourcc: `avc1`, `hev1`, `hvc1`, `mp4a`.
-    pub codec: [u8; 4],
     pub width: u16,
     pub height: u16,
     pub channels: u16,
@@ -105,9 +103,9 @@ fn parse_trak(trak: &[u8]) -> Option<Track> {
     let handler = hdlr.get(8..12)?;
     let stsd = child(child(child(mdia, b"minf")?, b"stbl")?, b"stsd")?;
     let entries = stsd.get(8..)?;
-    let (codec, _, p, e) = *boxes(entries).first()?;
+    let (_, _, p, e) = *boxes(entries).first()?;
     let entry = entries.get(p..e)?;
-    let mut t = Track { id, timescale, codec, ..Default::default() };
+    let mut t = Track { id, timescale, ..Default::default() };
     match handler {
         b"vide" => {
             t.video = true;
@@ -255,7 +253,7 @@ mod tests {
         let seg = std::fs::read(format!("{dir}/seg.mp4")).unwrap();
         let tracks = super::parse_init(&init);
         for t in &tracks {
-            println!("track {} {} ts={} {}x{} ch={} rate={} config {} {} bytes", t.id, String::from_utf8_lossy(&t.codec), t.timescale, t.width, t.height, t.channels, t.sample_rate, String::from_utf8_lossy(&t.config_box), t.config.len());
+            println!("track {} ts={} {}x{} ch={} rate={} config {} {} bytes", t.id, t.timescale, t.width, t.height, t.channels, t.sample_rate, String::from_utf8_lossy(&t.config_box), t.config.len());
         }
         let samples = super::parse_fragments(&seg, &tracks);
         for id in tracks.iter().map(|t| t.id) {
