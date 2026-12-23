@@ -132,6 +132,10 @@ struct Queued {
 }
 
 impl Queued {
+    fn end(&self) -> f64 {
+        self.pts + self.duration
+    }
+
     /// `base` is our time where the player's own clock starts.
     fn sample(&self, base: f64) -> Result<MediaStreamSample> {
         let sample = MediaStreamSample::CreateFromBuffer(&CryptographicBuffer::CreateFromByteArray(&self.data)?, span(self.pts - base))?;
@@ -157,6 +161,12 @@ struct Feed {
     base: Mutex<f64>,
     /// The player has a source over this feed.
     open: AtomicBool,
+    /// That source has no audio stream: nobody would take audio frames.
+    silent: AtomicBool,
+    /// It has none because the computer had no sound output.
+    no_output: AtomicBool,
+    /// Flushed: its source may still ask, and gets nothing.
+    closed: AtomicBool,
 }
 
 impl Feed {
@@ -170,9 +180,30 @@ impl Feed {
         Ok(())
     }
 
+    /// The source would play audio from before its start too, late: it is
+    /// dropped. Video from before it stays, for the decoder.
+    fn push_audio(&self, frame: Queued) -> Result<()> {
+        if self.open.load(Ordering::SeqCst) && (self.silent.load(Ordering::SeqCst) || frame.end() <= *lock(&self.base)) {
+            return Ok(());
+        }
+        self.push(&self.audio, frame)
+    }
+
+    /// The source starts at `at`, with an audio stream or without.
+    fn start_at(&self, at: f64, silent: bool) {
+        *lock(&self.base) = at;
+        self.silent.store(silent, Ordering::SeqCst);
+        self.open.store(true, Ordering::SeqCst);
+        lock(&self.audio).queue.retain(|f| !silent && f.end() > at);
+    }
+
     fn answer(&self, request: MediaStreamSourceSampleRequest) -> Result<()> {
         let video = request.StreamDescriptor()?.cast::<VideoStreamDescriptor>().is_ok();
         let mut lane = lock(if video { &self.video } else { &self.audio });
+        // Read under the lane's lock: `close` sets it, then ends the waits.
+        if self.closed.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         if let Some(frame) = lane.queue.pop_front() {
             return request.SetSample(&frame.sample(*lock(&self.base))?);
         }
@@ -183,6 +214,7 @@ impl Feed {
 
     /// Ends the source's waits: answered with nothing, it stops asking.
     fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         for lane in [&self.video, &self.audio] {
             let mut lane = lock(lane);
             lane.queue.clear();
@@ -366,11 +398,11 @@ impl Engine {
     /// A new source over what is queued, its clock at 0 when ours is at `at`.
     fn open(&self, at: f64) -> Result<()> {
         let feed = Arc::clone(&lock(&self.feed));
-        *lock(&feed.base) = at;
-        feed.open.store(true, Ordering::SeqCst);
+        let sound = has_sound();
+        feed.no_output.store(!sound, Ordering::SeqCst);
+        feed.start_at(at, !sound || lock(&self.formats).1.is_none());
         *lock(&self.screen.opened) = Some(Instant::now());
         let video = VideoStreamDescriptor::Create(&VideoEncodingProperties::CreateH264()?)?;
-        let sound = has_sound();
         log::info!("opening, sound output: {sound}");
         let source = match lock(&self.formats).1 {
             Some(Format::Audio { sample_rate, channels }) if sound => {
@@ -457,12 +489,12 @@ impl Output {
             }
         }
         for f in frames {
-            let (lane, data) = match format {
-                Format::Video(sets) => (&feed.video, annex_b(f, sets)),
-                Format::Audio { sample_rate, channels } => (&feed.audio, adts(&f.data, *sample_rate, *channels)),
+            let queued = |data| Queued { data, pts: f.pts + shift, dts: f.dts + shift, duration: f.duration, sync: f.sync };
+            let pushed = match format {
+                Format::Video(sets) => feed.push(&feed.video, queued(annex_b(f, sets))),
+                Format::Audio { sample_rate, channels } => feed.push_audio(queued(adts(&f.data, *sample_rate, *channels))),
             };
-            let frame = Queued { data, pts: f.pts + shift, dts: f.dts + shift, duration: f.duration, sync: f.sync };
-            if let Err(e) = feed.push(lane, frame) {
+            if let Err(e) = pushed {
                 engine.fail("sample", &e);
             }
         }
@@ -496,6 +528,8 @@ impl Output {
         let Ok(engine) = &self.engine else { return };
         let _ = engine.player.Pause();
         std::mem::take(&mut *lock(&engine.feed)).close();
+        // The next source may have another sound format: `prepare` waits for it.
+        *lock(&engine.formats) = (None, None);
         engine.failed.store(false, Ordering::SeqCst);
     }
 
@@ -539,10 +573,12 @@ impl Output {
         self.engine.as_ref().is_ok_and(|e| e.failed.load(Ordering::SeqCst))
     }
 
-    /// Never: the player resumes by itself after a sleep.
-    #[allow(clippy::unused_self, reason = "the same interface on every system")]
+    /// A sound output came after the source opened without one: only a new
+    /// source has sound. After a sleep the player resumes by itself.
     pub fn needs_flush(&self) -> bool {
-        false
+        let Ok(engine) = &self.engine else { return false };
+        let no_output = lock(&engine.feed).no_output.load(Ordering::SeqCst);
+        no_output && has_sound()
     }
 
     /// Why the player failed.
@@ -673,6 +709,25 @@ mod tests {
         let out = adts(&[0; 10], 48_000, 2);
         assert_eq!(out[..7], [0xff, 0xf1, 0x4c, 0x80, 0x02, 0x3f, 0xfc]);
         assert_eq!(out.len(), 17);
+    }
+
+    #[test]
+    fn keeps_only_the_sound_the_source_plays() {
+        let at = |pts| Queued { data: Vec::new(), pts, dts: pts, duration: 1.0, sync: true };
+        let feed = Feed::default();
+        for pts in [0.0, 1.0, 2.0] {
+            feed.push_audio(at(pts)).unwrap();
+            feed.push(&feed.video, at(pts)).unwrap();
+        }
+        feed.start_at(2.0, false);
+        feed.push_audio(at(0.5)).unwrap();
+        feed.push_audio(at(3.0)).unwrap();
+        assert_eq!(lock(&feed.audio).queue.iter().map(|f| f.pts).collect::<Vec<_>>(), [2.0, 3.0]);
+        assert_eq!(lock(&feed.video).queue.len(), 3);
+
+        feed.start_at(2.0, true);
+        feed.push_audio(at(4.0)).unwrap();
+        assert!(lock(&feed.audio).queue.is_empty());
     }
 
     #[test]
