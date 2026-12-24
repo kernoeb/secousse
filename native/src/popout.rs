@@ -180,7 +180,11 @@ fn header(ctx: Ctx, login: &str, chat_open: Signal<bool>, pinned: Signal<bool>) 
                 .items_center()
                 .gap(px(4.0))
                 .child(toggle(chat_open, "popout.toggleChat", |_| Lucide::MessageSquare).test_id("popout-chat"))
-                .child(toggle(pinned, "popout.alwaysOnTop", |on| if on { Lucide::Pin } else { Lucide::PinOff }).test_id("popout-pin")),
+                // NSH has no window level on Linux (0.11): the pin would do nothing.
+                .child(
+                    cfg!(not(target_os = "linux"))
+                        .then(|| toggle(pinned, "popout.alwaysOnTop", |on| if on { Lucide::Pin } else { Lucide::PinOff }).test_id("popout-pin")),
+                ),
         )
 }
 

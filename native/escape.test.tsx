@@ -23,7 +23,7 @@ test("Escape in a pop-out keeps the main window fullscreen", async () => {
   expect(app.shows("id:home")).toBe(false);
 
   // A press in the pop-out gives it the keyboard.
-  await app.press("id:popout-pin");
+  await app.press("id:popout-chat");
   await app.keyboard.press("escape");
   await app.wait(300);
   expect(app.shows("id:home")).toBe(false);
