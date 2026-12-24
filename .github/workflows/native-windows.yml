@@ -62,7 +62,7 @@ jobs:
           workspaces: native
       - uses: native-shell/setup-nsh@v1
         with:
-          version: 0.10.1
+          version: 0.11.0
       - name: System
         shell: pwsh
         run: |
@@ -120,7 +120,7 @@ jobs:
           workspaces: native
       - uses: native-shell/setup-nsh@v1
         with:
-          version: 0.10.1
+          version: 0.11.0
       - run: nsh package --target windows
       - uses: actions/upload-artifact@v7
         with:
@@ -194,7 +194,7 @@ jobs:
           workspaces: native
       - uses: native-shell/setup-nsh@v1
         with:
-          version: 0.10.1
+          version: 0.11.0
       - run: nsh package --target macos --arch arm64 --sign - -o "$RUNNER_TEMP/out"
       - name: Disk image
         run: |
@@ -238,5 +238,5 @@ jobs:
           workspaces: native
       - uses: native-shell/setup-nsh@v1
         with:
-          version: 0.10.1
+          version: 0.11.0
       - run: tools/update-test.sh

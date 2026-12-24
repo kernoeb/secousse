@@ -6,12 +6,16 @@ import { expect, open, test } from "nsh/test";
 
 const isLogin = (t: string) => /^[A-Za-z0-9_]{3,25}$/.test(t);
 const isCount = (t: string) => /^\d[\d.,]*[\s\u00a0]?(k|K|M|mil)?$/.test(t);
+// The sidebar's channels. A category such as "IRL" looks like a login, but has no row.
+const channels = (app: Awaited<ReturnType<typeof open>>) => {
+  const texts = app.texts();
+  return texts.filter((t, i) => isLogin(t) && isCount(texts[i + 2] ?? "")).map((n) => n.toLowerCase()).filter((n) => app.count(`id:row-${n}`) > 0);
+};
 
 test("rewind in a pop-out", async () => {
   const app = await open(".", { width: 1440, height: 900, platform: "macos" });
-  await app.waitUntil(() => app.texts().some((t, i, all) => isLogin(t) && isCount(all[i + 2] ?? "")), { timeout: 20000 });
-  const texts = app.texts();
-  const names = texts.filter((t, i) => isCount(texts[i + 2] ?? "") && isLogin(t)).map((n) => n.toLowerCase());
+  await app.waitUntil(() => channels(app).length > 1, { timeout: 20000 });
+  const names = channels(app);
   const [main, ...others] = names;
 
   await app.press(`id:row-${main}`);
@@ -55,9 +59,8 @@ test("rewind in a pop-out", async () => {
 // The controls hide 2.5 s after the pointer rests: not under a held thumb.
 test("a held timeline still seeks once released", async () => {
   const app = await open(".", { width: 1440, height: 900, platform: "macos" });
-  await app.waitUntil(() => app.texts().some((t, i, all) => isLogin(t) && isCount(all[i + 2] ?? "")), { timeout: 20000 });
-  const texts = app.texts();
-  const names = texts.filter((t, i) => isCount(texts[i + 2] ?? "") && isLogin(t)).map((n) => n.toLowerCase());
+  await app.waitUntil(() => channels(app).length > 1, { timeout: 20000 });
+  const names = channels(app);
   let ch = "";
   for (const n of names.slice(0, 6)) {
     await app.press(`id:row-${n}`);
