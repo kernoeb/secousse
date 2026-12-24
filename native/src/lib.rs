@@ -11,6 +11,8 @@ pub mod logging;
 mod menu;
 mod mp4;
 mod navbar;
+#[cfg(windows)]
+mod pin;
 mod player;
 mod popout;
 mod seekbar;
@@ -48,6 +50,7 @@ pub fn components(components: &nsh_platform_macos::Components) {
 #[native_components(windows)]
 pub fn components(components: &nsh_platform_windows::Components) {
     logging::init();
+    pin::start();
     player::register(components);
 }
 

@@ -45,7 +45,7 @@ nsh-platform-windows = { version = "0.11.0", default-features = false, features 
 windows = { version = "0.62.2", features = [
     "Foundation_Collections", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Devices", "Media_MediaProperties", "Media_Playback", "Security_Cryptography", "Storage_Streams",
     "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
-    "Win32_System_WinRT_Direct3D11",
+    "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_WinRT_Direct3D11", "Win32_UI_Shell",
 ] }
 
 # The sound's level, for the volume test.
@@ -53,8 +53,8 @@ windows = { version = "0.62.2", features = [
 windows = { version = "0.62.2", features = ["Win32_Media_Audio_Endpoints", "Win32_System_Com"] }
 
 [workspace.lints.rust]
-# Only the two files that talk to the system's player may allow it:
-# `av.rs` and `wmf.rs` in `src/player/`.
+# Only the files that talk to the system may allow it: `av.rs` and `wmf.rs`
+# in `src/player/`, and `pin.rs`.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "warn"
 unused_qualifications = "warn"

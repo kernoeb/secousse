@@ -128,6 +128,40 @@ jobs:
           archive: false
           include-hidden-files: true
           if-no-files-found: error
+      - name: Take over the Tauri app's taskbar pin
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.4.4 -R ${{ github.repository }} -p '*_x64-setup.exe' -O "$env:RUNNER_TEMP\tauri.exe"
+          Start-Process "$env:RUNNER_TEMP\tauri.exe" -ArgumentList '/S' -Wait
+          $old = "$env:LOCALAPPDATA\Secousse\Secousse.exe"
+          if (-not (Test-Path $old)) { throw 'no Tauri app' }
+          # What Windows does to pin an app: a copy of its Start menu shortcut.
+          $menu = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Secousse.lnk' | Select-Object -First 1
+          $pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+          New-Item -Force -ItemType Directory $pins | Out-Null
+          Copy-Item $menu.FullName "$pins\Secousse.lnk"
+          function Pin { (New-Object -ComObject WScript.Shell).CreateShortcut("$pins\Secousse.lnk") }
+          function AppId { (New-Object -ComObject Shell.Application).NameSpace($pins).ParseName('Secousse.lnk').ExtendedProperty('System.AppUserModel.ID') }
+          "before: $((Pin).TargetPath), id $(AppId)"
+          if ((Pin).TargetPath -ne $old) { throw 'the pin does not open the Tauri app' }
+          $setup = Get-ChildItem '.nsh\out' -Filter '*-setup.exe' | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $new = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Secousse.exe' | Select-Object -First 1).FullName
+          $fix = Start-Process $new -ArgumentList '--fix-pin' -PassThru
+          if (-not $fix.WaitForExit(20000)) { throw '--fix-pin did not quit' }
+          "after: $((Pin).TargetPath), icon $((Pin).IconLocation), id $(AppId), exit $($fix.ExitCode)"
+          if ((Pin).TargetPath -ne $new) { throw 'the pin still opens the Tauri app' }
+          # The old app's uninstaller removes the pins that open it.
+          Start-Process "$env:LOCALAPPDATA\Secousse\uninstall.exe" -ArgumentList '/S' -Wait
+          Start-Sleep 5
+          if (Test-Path $old) { throw 'the Tauri app is still there' }
+          if (-not (Test-Path "$pins\Secousse.lnk") -or (Pin).TargetPath -ne $new) { throw 'the pin is gone' }
+          if (-not (Test-Path $new)) { throw 'the native app is gone' }
+          "Start menu left: $((Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Secousse.lnk').FullName)"
+          # Back to the old target: the next step starts the app normally.
+          $link = Pin; $link.TargetPath = $old; $link.Save()
       - name: Size, install, start
         shell: pwsh
         run: |
@@ -141,6 +175,8 @@ jobs:
           $app = Start-Process $exe.FullName -PassThru
           Start-Sleep 20
           if ($app.HasExited) { throw "the app stopped: $($app.ExitCode)" }
+          $pin = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Secousse.lnk").TargetPath
+          if ($pin -ne $exe.FullName) { throw "a normal start left the pin on $pin" }
           # The mouse on the close button: it must fill the window's corner.
           Add-Type -ReferencedAssemblies System.Drawing.Common,System.Drawing.Primitives,System.Private.Windows.GdiPlus,System.Private.Windows.Core @'
           using System; using System.Drawing; using System.Runtime.InteropServices;
