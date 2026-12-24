@@ -32,6 +32,13 @@ objc2-core-audio-types = { version = "0.3.2", default-features = false, features
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "objc2-core-audio-types"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
+gst = { package = "gstreamer", version = "0.25.4", features = ["v1_24"] }
+gst-app = { package = "gstreamer-app", version = "0.25.2", features = ["v1_24"] }
+# Linked in: many distributions do not ship it.
+gst-plugin-gtk4 = { version = "0.15.2", features = ["dmabuf", "waylandegl", "x11egl"] }
+
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
 # The version of nsh-platform-windows: they share types.

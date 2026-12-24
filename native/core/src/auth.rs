@@ -144,7 +144,7 @@ mod tests {
     }
 
     /// Writes to the machine's real login: only on a throwaway one.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     #[ignore = "replaces the stored login"]
     fn keeps_the_login() {

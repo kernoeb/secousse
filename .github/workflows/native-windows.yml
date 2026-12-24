@@ -1,6 +1,6 @@
 name: Native app
 
-# Tests `native/` on Windows, and builds the macOS and Windows downloads.
+# Tests `native/` on Windows and Linux, and builds the downloads.
 # Releases nothing.
 on:
   push:
@@ -214,6 +214,75 @@ jobs:
           path: ${{ runner.temp }}/Secousse-macos-arm64.dmg
           archive: false
           if-no-files-found: error
+
+  # The same for Linux PCs, on the oldest Ubuntu with a recent enough GTK. The
+  # machine has no graphics card: the processor decodes and draws.
+  linux:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[linux]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - name: Build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            xvfb imagemagick dbus-x11 gnome-keyring
+      - run: cargo test --workspace --lib
+      - name: The login is kept
+        run: |
+          dbus-run-session -- bash -c '
+            printf x | gnome-keyring-daemon --unlock --components=secrets
+            cargo test -p secousse-core --lib -- --ignored keeps_the_login'
+      - name: Package
+        run: |
+          nsh package --target linux --format deb
+          tools/linux-deb.sh .nsh/out/secousse_*.deb
+          ls -l .nsh/out
+      - uses: actions/upload-artifact@v7
+        with:
+          path: native/.nsh/out/secousse_*.deb
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Install, play
+        env:
+          SECOUSSE_MUTE: 1
+          SECOUSSE_DATA_DIR: ${{ runner.temp }}/secousse
+          RUST_LOG: warn,secousse_nsh=debug
+        run: |
+          sudo apt-get install -y ./.nsh/out/secousse_*.deb
+          login=$(curl -s https://gql.twitch.tv/gql -H 'Client-ID: kimne78kx3ncx6brgo4mv6wki5h1ko' \
+            -d '{"query":"{streams(first:1){edges{node{broadcaster{login}}}}}"}' | jq -r '.data.streams.edges[0].node.broadcaster.login')
+          mkdir -p "$SECOUSSE_DATA_DIR"
+          echo "{\"gridChannels\":[\"$login\"]}" > "$SECOUSSE_DATA_DIR/prefs.json"
+          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c '
+            Secousse & app=$!
+            sleep 40
+            import -window root linux.png
+            kill $app'
+          log="$SECOUSSE_DATA_DIR/logs/secousse.log"
+          grep -v 'stats {\|device_id' "$log" | cut -c1-200 | tail -30
+          grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%6==0'
+          shown=$(grep 'stats {' "$log" | tail -1 | sed 's/.*stats //' | jq .shown)
+          [ "$shown" -gt 100 ] || { echo "::error::only $shown pictures shown"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-window
+          path: native/linux.png
+          if-no-files-found: warn
 
   # An installed app updates itself, from a server on the same machine.
   update:

@@ -33,7 +33,9 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11SurfaceFromDXGISurface;
 use windows::core::{IInspectable, Interface, Result};
 
-use crate::demux::{AudioFormat, Frame, VideoFormat};
+use super::es::{adts, annex_b};
+pub use super::es::Format;
+use crate::demux::Frame;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -56,70 +58,6 @@ fn has_sound() -> bool {
 /// Runs `f` where the last reference to a player may be dropped: anywhere here.
 pub fn on_main(f: impl FnOnce() + Send + 'static) {
     f();
-}
-
-/// What the decoder needs to know before the first frame.
-#[derive(Clone)]
-pub enum Format {
-    /// The parameter sets, each after a start code.
-    Video(Vec<u8>),
-    Audio { sample_rate: u32, channels: u16 },
-}
-
-const START_CODE: [u8; 4] = [0, 0, 0, 1];
-
-impl Format {
-    pub fn video(f: &VideoFormat) -> Option<Self> {
-        (!f.sps.is_empty() && !f.pps.is_empty()).then(|| Self::Video([&START_CODE[..], &f.sps, &START_CODE, &f.pps].concat()))
-    }
-
-    pub fn audio(f: &AudioFormat) -> Option<Self> {
-        rate_index(f.sample_rate)?;
-        Some(Self::Audio { sample_rate: f.sample_rate, channels: f.channels })
-    }
-}
-
-/// Our frames hold length-prefixed NAL units; the decoder wants start codes,
-/// and the parameter sets before each key frame.
-fn annex_b(frame: &Frame, sets: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(frame.data.len() + sets.len());
-    if frame.sync {
-        out.extend_from_slice(sets);
-    }
-    let mut rest = frame.data.as_slice();
-    while let Some((len, tail)) = rest.split_first_chunk::<4>() {
-        let len = u32::from_be_bytes(*len) as usize;
-        let Some((nal, after)) = tail.split_at_checked(len) else { break };
-        out.extend_from_slice(&START_CODE);
-        out.extend_from_slice(nal);
-        rest = after;
-    }
-    out
-}
-
-fn rate_index(sample_rate: u32) -> Option<u8> {
-    const RATES: [u32; 13] = [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350];
-    RATES.iter().position(|r| *r == sample_rate).and_then(|i| u8::try_from(i).ok())
-}
-
-/// An AAC-LC frame behind the ADTS header that says what it is.
-fn adts(data: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
-    let rate = rate_index(sample_rate).unwrap_or(3);
-    let channels = channels.to_le_bytes()[0] & 7;
-    let len = u32::try_from(data.len() + 7).unwrap_or(0) & 0x1fff;
-    let [_, _, high, low] = len.to_be_bytes();
-    let mut out = Vec::with_capacity(data.len() + 7);
-    out.extend_from_slice(&[
-        0xff,
-        0xf1,
-        (1 << 6) | (rate << 2) | (channels >> 2),
-        ((channels & 3) << 6) | (high >> 3),
-        (high << 5) | (low >> 3),
-        (low << 5) | 0x1f,
-        0xfc,
-    ]);
-    out.extend_from_slice(data);
-    out
 }
 
 /// A frame ready for the player, on our clock.

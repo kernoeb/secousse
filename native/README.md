@@ -1,6 +1,6 @@
 # Secousse native (prototype)
 
-A native macOS version of Secousse built with [NSH](https://nsh.dev), with no web view. The player uses AVFoundation's sample buffer renderer, fed by its own MPEG-TS and fMP4 demuxer.
+A native version of Secousse for macOS, Windows and Linux, built with [NSH](https://nsh.dev), with no web view. Our own MPEG-TS and fMP4 demuxer feeds the system's player: AVFoundation, Windows' `MediaPlayer`, or GStreamer.
 
 ## Run
 
@@ -8,13 +8,24 @@ A native macOS version of Secousse built with [NSH](https://nsh.dev), with no we
 cargo run --release
 ```
 
+### Linux
+
+Needs GTK 4.14 and GStreamer 1.24 or later (Ubuntu 24.04). To build on Ubuntu:
+
+```sh
+sudo apt install build-essential clang libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gl gstreamer1.0-libav
+```
+
+The graphics card decodes the video where it can, else the processor. The log says which: `playing with vah264dec, Direct`. If the picture is wrong, `SECOUSSE_DECODER=avdec_h264` makes the processor decode.
+
 ## Downloads
 
-A push whose commit message holds `[package]` builds the macOS `.dmg` and the Windows installer on GitHub (`[macos]`: the `.dmg` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `native/` or the workflow itself.
+A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `native/` or the workflow itself.
 
 ## Logs
 
-The app logs at info level (`RUST_LOG` overrides it) to stderr and to `~/Library/Logs/com.kernoeb.secousse/secousse.log`. At 5 MB the file becomes `secousse.old.log` and a new one starts. With `SECOUSSE_DATA_DIR`, the log goes to its `logs` folder.
+The app logs at info level (`RUST_LOG` overrides it) to stderr and to `~/Library/Logs/com.kernoeb.secousse/secousse.log` (Linux: `~/.local/share/com.kernoeb.secousse/logs/secousse.log`). At 5 MB the file becomes `secousse.old.log` and a new one starts. With `SECOUSSE_DATA_DIR`, the log goes to its `logs` folder.
 
 ## Tests
 

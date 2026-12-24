@@ -11,7 +11,6 @@ pub mod logging;
 mod menu;
 mod mp4;
 mod navbar;
-#[cfg(any(target_os = "macos", windows))]
 mod player;
 mod popout;
 mod seekbar;
@@ -48,6 +47,13 @@ pub fn components(components: &nsh_platform_macos::Components) {
 #[cfg(windows)]
 #[native_components(windows)]
 pub fn components(components: &nsh_platform_windows::Components) {
+    logging::init();
+    player::register(components);
+}
+
+#[cfg(target_os = "linux")]
+#[native_components(linux)]
+pub fn components(components: &nsh_platform_linux::Components) {
     logging::init();
     player::register(components);
 }

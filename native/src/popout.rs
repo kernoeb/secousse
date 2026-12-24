@@ -141,14 +141,15 @@ fn header(ctx: Ctx, login: &str, chat_open: Signal<bool>, pinned: Signal<bool>) 
     let ch = login.to_owned();
     let info = move || ctx.info.with(|i| i.get(&ch).cloned());
     let fallback = login.to_owned();
+    let (left_inset, right_inset) = crate::navbar::insets(12.0);
     view()
         .flex_none()
         .h(px(HEADER_HEIGHT))
         .flex_row()
         .items_center()
         .justify_between()
-        .pl(px(if cfg!(target_os = "macos") { crate::navbar::CONTROLS_INSET } else { 12.0 }))
-        .pr(px(12.0 + crate::navbar::BUTTONS_INSET))
+        .pl(left_inset)
+        .pr(right_inset)
         .window_drag(true)
         .bg(c(SURFACE))
         .border_b_1()

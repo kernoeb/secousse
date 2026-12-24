@@ -1,6 +1,6 @@
 //! `secousse.player`: our Rust code fetches and demuxes Twitch's segments, and
 //! the system decodes and shows them with the sound on one clock (`av.rs` on
-//! macOS, `wmf.rs` on Windows). We own the buffer, so the catch-up is ours.
+//! macOS, `wmf.rs` on Windows, `gst.rs` on Linux). We own the buffer, so the catch-up is ours.
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -11,6 +11,8 @@ use std::time::Duration;
 use nsh_core::JsonValue;
 #[cfg(target_os = "macos")]
 use nsh_platform_macos as platform;
+#[cfg(target_os = "linux")]
+use nsh_platform_linux as platform;
 #[cfg(windows)]
 use nsh_platform_windows as platform;
 use platform::{ComponentContext, Components, NativeComponent};
@@ -26,6 +28,11 @@ mod out;
 #[cfg(windows)]
 #[path = "player/wmf.rs"]
 mod out;
+#[cfg(target_os = "linux")]
+#[path = "player/gst.rs"]
+mod out;
+#[cfg(not(target_os = "macos"))]
+mod es;
 mod vod;
 
 /// Where each segment starts on our clock, for the latency.
@@ -1011,6 +1018,11 @@ impl NativeComponent for SbufPlayer {
     #[cfg(target_os = "macos")]
     fn view(&self) -> platform::objc2::rc::Retained<platform::objc2_app_kit::NSView> {
         self.host.view()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn widget(&self) -> platform::gtk4::Widget {
+        self.host.widget()
     }
 
     #[cfg(windows)]

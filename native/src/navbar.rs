@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use nsh_core::element::input;
+use nsh_core::element::{desktop::title_bar, input};
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use nsh_icon_lucide::Lucide;
 use secousse_core::model::{self, Channel};
@@ -12,24 +13,35 @@ use crate::i18n::{Lang, compact, t, tf};
 use crate::style::{BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, label, tl};
 use crate::widgets::{Actions, avatar, channel_actions, icon, live_dot, lucide, play_hint, tip_fn};
 
-/// The macOS traffic lights sit in the bar: its content starts after them.
-pub const CONTROLS_INSET: f32 = 90.0;
-/// Windows draws its three buttons over the bar's right end, 46 points each.
-#[cfg(windows)]
-pub const BUTTONS_INSET: f32 = 3.0 * 46.0;
-#[cfg(not(windows))]
-pub const BUTTONS_INSET: f32 = 0.0;
+/// The room a bar keeps on its left and right: the window's buttons lie over
+/// it. macOS has them on the left, Windows on the right, 46 points each, and
+/// Linux where the desktop's settings say.
+pub fn insets(margin: f32) -> (impl Fn() -> Points + 'static, impl Fn() -> Points + 'static) {
+    let left = move || match os() {
+        Os::MacOs => px(90.0),
+        Os::Linux => px(margin) + title_bar().left,
+        _ => px(margin),
+    };
+    let right = move || match os() {
+        Os::Windows => px(margin + 3.0 * 46.0),
+        Os::Linux => px(margin) + title_bar().right,
+        _ => px(margin),
+    };
+    (left, right)
+}
+
 pub const HEIGHT: f32 = 48.0;
 
 pub fn navbar(ctx: Ctx) -> View {
+    let (left_inset, right_inset) = insets(16.0);
     view()
         .h(px(HEIGHT))
         .flex_none()
         .flex_row()
         .items_center()
         .justify_between()
-        .pl(px(if cfg!(target_os = "macos") { CONTROLS_INSET } else { 16.0 }))
-        .pr(px(16.0 + BUTTONS_INSET))
+        .pl(left_inset)
+        .pr(right_inset)
         .bg(c(SURFACE_ALT))
         .border_b_1()
         .border_color(c(BORDER))
