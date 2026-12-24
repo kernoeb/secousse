@@ -275,7 +275,8 @@ impl Ctx {
     pub fn resolve_login(self) {
         let (me, resolved) = (self.me, self.auth_resolved);
         self.spawn(async move {
-            let found = if secousse_core::is_logged_in() {
+            // Not on the window's thread: a locked keyring waits for its password.
+            let found = if secousse_core::spawn(async { secousse_core::is_logged_in() }).await.unwrap_or(false) {
                 match secousse_core::spawn(async { secousse_core::client().get_self_info().await }).await {
                     Ok(Ok(data)) => model::me(&data),
                     Ok(Err(e)) => {
@@ -314,7 +315,9 @@ impl Ctx {
             drop(open_url(secousse_core::auth::authorize_url()));
             match waiting.await {
                 Ok(Ok(token)) => {
-                    secousse_core::set_token(Some(token));
+                    if let Err(e) = secousse_core::spawn(async move { secousse_core::set_token(Some(token)) }).await {
+                        log::warn!("login: {e}");
+                    }
                     self.resolve_login();
                 }
                 Ok(Err(e)) => log::warn!("login: {e:#}"),

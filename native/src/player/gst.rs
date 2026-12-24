@@ -83,6 +83,10 @@ struct Playing {
     video: gst_app::AppSrc,
     audio: Option<gst_app::AppSrc>,
     volume: Option<gst::Element>,
+    /// The sound's branch: its errors say nothing of the decoder.
+    sound: Vec<gst::Element>,
+    /// Pictures shown before the last pause: the sink counts from 0 after it.
+    shown: u64,
     map: Arc<Mutex<Map>>,
     /// Our time after the last frames past the decoders: a new rate starts there.
     reached: Arc<Mutex<f64>>,
@@ -111,6 +115,8 @@ struct Shared {
 struct Clock {
     /// The time until the pipeline runs.
     at: f64,
+    /// The pipeline does not play: its clock may be the system's, which goes on.
+    held: bool,
     running: Option<(gst::Pipeline, Arc<Mutex<Map>>)>,
 }
 
@@ -129,6 +135,7 @@ enum Command {
     Rate(f32, Option<f64>),
     Volume,
     Flush(usize),
+    /// From the pipeline of this number.
     Message(usize, gst::Message),
     Quit,
 }
@@ -194,6 +201,8 @@ struct Worker {
     shared: Arc<Shared>,
     commands: Sender<Command>,
     epoch: usize,
+    /// Counts the pipelines: what a replaced one reports is dropped.
+    opened: usize,
     playing: Option<Playing>,
     /// Frames that came before the pipeline.
     waiting: (Vec<gst::Buffer>, Vec<gst::Buffer>),
@@ -232,7 +241,7 @@ impl Worker {
                 self.epoch = epoch;
                 self.broken = false;
             }
-            Command::Message(epoch, message) if epoch == self.epoch => self.hear(&message)?,
+            Command::Message(from, message) if from == self.opened && self.playing.is_some() => self.hear(&message)?,
             Command::Prepare(_) | Command::Message(..) | Command::Quit => {}
         }
         Ok(())
@@ -269,7 +278,12 @@ impl Worker {
 
     fn set_rate(&mut self, rate: f64, at: Option<f64>) -> Result<()> {
         if rate <= 0.0 {
-            return self.set_state(gst::State::Paused);
+            if let Some(p) = &mut self.playing {
+                p.shown += shown(&self.sink);
+            }
+            self.set_state(gst::State::Paused)?;
+            lock(&self.shared.clock).held = true;
+            return Ok(());
         }
         if let Some(at) = at
             && !self.broken
@@ -307,7 +321,9 @@ impl Worker {
             gst::MessageView::Error(e) => {
                 let what = format!("{}: {} ({})", e.src().map_or_default(|s| s.name().to_string()), e.error(), e.debug().unwrap_or_default());
                 // Broken from the start: this way does not work here.
-                if shown(&self.sink) < 30 {
+                let started = self.playing.as_ref().is_some_and(|p| p.shown + shown(&self.sink) >= 30);
+                let of_sound = self.playing.as_ref().is_some_and(|p| e.src().is_some_and(|s| p.sound.iter().any(|a| s == a || s.has_as_ancestor(a))));
+                if !started && !of_sound {
                     self.next_way();
                 }
                 return Err(what);
@@ -326,6 +342,8 @@ impl Worker {
             let Some(&(decoder, route)) = ways.get(self.way) else {
                 // Until the next flush, the frames that come would all try again.
                 self.broken = true;
+                // What failed may be back by then, such as the sound output.
+                WAY.store(0, Ordering::SeqCst);
                 return Err(error);
             };
             match self.open_with(decoder, route, at) {
@@ -348,6 +366,7 @@ impl Worker {
     /// A pipeline over what waits, its clock at 0 when ours is at `at`.
     fn open_with(&mut self, decoder: &str, route: Route, at: f64) -> Result<()> {
         self.playing = None;
+        self.opened += 1;
         log::info!("playing with {decoder}, {route:?}");
 
         let pipeline = gst::Pipeline::new();
@@ -358,19 +377,28 @@ impl Worker {
         let last = self.show_with(&pipeline, &video, decoder, route)?;
         retime(&pipeline, &last, &map, &reached);
 
-        let (audio, volume) = match &self.audio {
+        let (audio, volume, sound) = match &self.audio {
             Some(Format::Audio { sample_rate, channels }) => {
-                let (src, volume) = sound(&pipeline, *sample_rate, *channels, &map, &reached)?;
-                (Some(src), Some(volume))
+                let (src, volume, chain) = sound(&pipeline, *sample_rate, *channels, &map, &reached)?;
+                (Some(src), Some(volume), chain)
             }
-            _ => (None, None),
+            _ => (None, None, Vec::new()),
         };
         // Told on the threads that stream: heard on ours.
-        let (to, epoch) = (Mutex::new(self.commands.clone()), self.epoch);
+        let (to, from, shared) = (Mutex::new(self.commands.clone()), self.opened, Arc::downgrade(&self.shared));
         if let Some(bus) = pipeline.bus() {
             bus.set_sync_handler(move |_, message| {
-                if matches!(message.type_(), gst::MessageType::Error | gst::MessageType::Latency) {
-                    let _ = lock(&to).send(Command::Message(epoch, message.clone()));
+                match message.view() {
+                    gst::MessageView::Error(_) | gst::MessageView::Latency(_) => {
+                        let _ = lock(&to).send(Command::Message(from, message.clone()));
+                    }
+                    // Only now does its clock count from where it was held.
+                    gst::MessageView::StateChanged(s) if s.current() == gst::State::Playing && message.src().is_some_and(ObjectExt::is::<gst::Pipeline>) => {
+                        if let Some(shared) = shared.upgrade() {
+                            lock(&shared.clock).held = false;
+                        }
+                    }
+                    _ => {}
                 }
                 gst::BusSyncReply::Drop
             });
@@ -378,10 +406,10 @@ impl Worker {
         {
             let mut clock = lock(&self.shared.clock);
             if self.shared.epoch.load(Ordering::SeqCst) == self.epoch {
-                *clock = Clock { at, running: Some((pipeline.clone(), Arc::clone(&map))) };
+                *clock = Clock { at, held: true, running: Some((pipeline.clone(), Arc::clone(&map))) };
             }
         }
-        self.playing = Some(Playing { pipeline, video, audio, volume, map, reached });
+        self.playing = Some(Playing { pipeline, video, audio, volume, sound, shown: 0, map, reached });
         self.set_volume();
         // Sources take frames from this state on.
         self.set_state(gst::State::Ready)?;
@@ -456,8 +484,8 @@ fn retime(pipeline: &gst::Pipeline, pad: &gst::Pad, map: &Arc<Mutex<Map>>, reach
     });
 }
 
-/// The sound's branch: its source, and its volume.
-fn sound(pipeline: &gst::Pipeline, sample_rate: u32, channels: u16, map: &Arc<Mutex<Map>>, reached: &Arc<Mutex<f64>>) -> Result<(gst_app::AppSrc, gst::Element)> {
+/// The sound's branch: its source, its volume, and all its parts.
+fn sound(pipeline: &gst::Pipeline, sample_rate: u32, channels: u16, map: &Arc<Mutex<Map>>, reached: &Arc<Mutex<f64>>) -> Result<(gst_app::AppSrc, gst::Element, Vec<gst::Element>)> {
     let caps = gst::Caps::builder("audio/mpeg")
         .field("mpegversion", 4)
         .field("stream-format", "adts")
@@ -519,7 +547,7 @@ fn sound(pipeline: &gst::Pipeline, sample_rate: u32, channels: u16, map: &Arc<Mu
         }
         gst::PadProbeReturn::Ok
     });
-    Ok((src, volume))
+    Ok((src, volume, chain.into()))
 }
 
 fn segment(piece: Piece) -> gst::Segment {
@@ -586,6 +614,7 @@ impl Output {
             shared: Arc::clone(&shared),
             commands: commands.clone(),
             epoch: 0,
+            opened: 0,
             playing: None,
             waiting: Default::default(),
             audio: None,
@@ -650,7 +679,11 @@ impl Output {
     /// The clock's time, in seconds.
     pub fn clock(&self) -> f64 {
         let clock = lock(&self.shared.clock);
-        let run = clock.running.as_ref().and_then(|(p, map)| Some((p.current_running_time()?.seconds_f64(), map)));
+        let run = clock.running.as_ref().and_then(|(p, map)| {
+            // GStreamer keeps the time of the last pause as the start time.
+            let run = if clock.held { p.start_time() } else { p.current_running_time() }?;
+            Some((run.seconds_f64(), map))
+        });
         run.map_or(clock.at, |(run, map)| lock(map).ours(run))
     }
 

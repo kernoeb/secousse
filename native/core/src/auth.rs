@@ -18,13 +18,21 @@ const SCOPES: &[&str] = &[
     "user:read:chat", "user:read:email", "user:read:emotes", "user:read:follows", "user:write:chat",
 ];
 
+/// None without a keychain, as on a Linux desktop with no Secret Service:
+/// the login then lasts until the app quits.
+fn entry() -> Option<keyring::Entry> {
+    keyring::Entry::new(APP_ID, ACCOUNT)
+        .inspect_err(|_| log::warn!("no keychain here: the login is not kept (Linux needs a Secret Service, such as gnome-keyring)"))
+        .ok()
+}
+
 /// None on a scratch profile: a test must never act as the user.
 #[must_use]
 pub fn stored_token() -> Option<String> {
     if crate::scratch_profile() {
         return None;
     }
-    let entry = keyring::Entry::new(APP_ID, ACCOUNT).ok()?;
+    let entry = entry()?;
     match entry.get_password() {
         Ok(t) if !t.is_empty() => Some(t),
         Ok(_) | Err(keyring::Error::NoEntry) => None,
@@ -40,7 +48,7 @@ pub fn store_token(token: Option<&str>) {
     if crate::scratch_profile() {
         return;
     }
-    let Ok(entry) = keyring::Entry::new(APP_ID, ACCOUNT) else { return };
+    let Some(entry) = entry() else { return };
     let done = match token {
         Some(t) => entry.set_password(t),
         None => match entry.delete_credential() {

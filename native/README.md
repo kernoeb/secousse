@@ -19,6 +19,8 @@ sudo apt install build-essential clang libgtk-4-dev libgstreamer1.0-dev libgstre
 
 The graphics card decodes the video where it can, else the processor. The log says which: `playing with vah264dec, Direct`. If the picture is wrong, `SECOUSSE_DECODER=avdec_h264` makes the processor decode.
 
+The login is kept by the desktop's Secret Service (GNOME Keyring, KWallet). Without one, you log in again at each start.
+
 ## Downloads
 
 A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `native/` or the workflow itself.
