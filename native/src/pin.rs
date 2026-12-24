@@ -80,7 +80,8 @@ fn opens(target: &[u16], app: &Path) -> bool {
         Some(local) => target.replace("%localappdata%", &local.to_string_lossy().to_lowercase()),
         None => target,
     };
-    target == app.to_string_lossy().to_lowercase()
+    // The same file may have two names (`RUNNER~1`): only one that exists can be asked.
+    target == app.to_string_lossy().to_lowercase() || std::fs::canonicalize(target).is_ok_and(|t| std::fs::canonicalize(app).is_ok_and(|a| t == a))
 }
 
 #[cfg(test)]
