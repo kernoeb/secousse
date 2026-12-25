@@ -25,6 +25,10 @@ The login is kept by the desktop's Secret Service (GNOME Keyring, KWallet). With
 
 A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `native/` or the workflow itself.
 
+## The Tauri app's taskbar pin (Windows)
+
+The two apps live in different folders, so a taskbar pin of the Tauri app would keep opening the old one. At each start, the app points such a pin at itself. `Secousse.exe --fix-pin` does only that, without a window: an installer must run it before it removes the Tauri app, whose uninstaller deletes the pins that open it.
+
 ## Logs
 
 The app logs at info level (`RUST_LOG` overrides it) to stderr and to `~/Library/Logs/com.kernoeb.secousse/secousse.log` (Linux: `~/.local/share/com.kernoeb.secousse/logs/secousse.log`). At 5 MB the file becomes `secousse.old.log` and a new one starts. With `SECOUSSE_DATA_DIR`, the log goes to its `logs` folder.
