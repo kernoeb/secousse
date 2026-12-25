@@ -6,8 +6,8 @@
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: the Tauri app's
 #   TAURI_PUBLIC_KEY: only for tests, instead of the one in `tauri.conf.json`
 set -euo pipefail
-cd "$(dirname "$0")/.."
 files=$(cd "$1" && pwd) tag=$2 last=$3
+cd "$(dirname "$0")/.."
 repo=https://github.com/kernoeb/secousse/releases/download
 version=$(jq -r .version nsh.json)
 mac=Secousse-$version-macos-aarch64.tar.gz
@@ -24,10 +24,11 @@ mv "$work/latest.json.sig" "$files/latest.json.sig"
 # For the Tauri app, which has its own key.
 public=${TAURI_PUBLIC_KEY:-$(jq -r .plugins.updater.pubkey ../src-tauri/tauri.conf.json)}
 base64 -d <<< "$public" > "$work/tauri.pub"
+# `set -e` does not reach into `$(sign …)`, hence each `|| return`.
 sign() { # the file; prints its signature
-  (cd .. && bun run tauri signer sign "$files/$1") > /dev/null
-  base64 -d < "$files/$1.sig" > "$work/sig"
-  minisign -Vq -p "$work/tauri.pub" -x "$work/sig" -m "$files/$1" >&2
+  (cd .. && bun run tauri signer sign "$files/$1") > /dev/null || return
+  base64 -d < "$files/$1.sig" > "$work/sig" || return
+  minisign -Vq -p "$work/tauri.pub" -x "$work/sig" -m "$files/$1" >&2 || return
   cat "$files/$1.sig"
   rm "$files/$1.sig"
 }
