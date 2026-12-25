@@ -83,6 +83,8 @@ pub struct Line {
     pub color: Option<u32>,
     pub badges: Vec<(String, String)>,
     pub message: String,
+    /// Sent with `/me`: in italics, without the colon, as on Twitch.
+    pub action: bool,
     pub emotes: Vec<EmoteRange>,
     pub reply: Option<ReplyParent>,
     /// When it came, as the Tauri app shows it.
@@ -341,6 +343,7 @@ impl Hub {
                             color: None,
                             badges: Vec::new(),
                             message: n.message,
+                            action: false,
                             emotes: Vec::new(),
                             reply: None,
                             time: clock_now(),
@@ -589,6 +592,7 @@ fn line_of(m: ChatMessage) -> Line {
         color: m.color.as_deref().and_then(parse_hex),
         badges: m.badges,
         message: m.message,
+        action: m.action,
         emotes: m.emotes,
         reply: m.reply,
         time: clock_now(),
@@ -1182,7 +1186,7 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
     line = line
         .child(space(4.0))
         .child(
-            text(format!("{}:", l.name))
+            text(if l.action { l.name.clone() } else { format!("{}:", l.name) })
                 .font_weight(FontWeight::BOLD)
                 .text_color(c(l.color.unwrap_or(NO_COLOR)))
                 .cursor(Cursor::Pointer)
@@ -1193,6 +1197,9 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
     let mut body = text("");
     if deleted {
         body = body.text_color(c(MUTED));
+    }
+    if l.action {
+        body = body.italic();
     }
     let hub = p.hub;
     for part in parts(&l.message, &l.emotes, |w| hub.emote(channel_id, w)) {
@@ -1413,6 +1420,7 @@ fn spam(ctx: Ctx, hub: Hub, rate: u32) {
                 login: format!("spammer{}", n % 97),
                 user_id: String::new(),
                 message: words.join(" "),
+                action: n % 10 == 0,
                 color: None,
                 badges: Vec::new(),
                 emotes: Vec::new(),
@@ -1508,6 +1516,7 @@ mod tests {
             color: None,
             badges: Vec::new(),
             message: "m".into(),
+            action: false,
             emotes: Vec::new(),
             reply: None,
             time: String::new(),

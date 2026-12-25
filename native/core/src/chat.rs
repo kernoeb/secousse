@@ -36,6 +36,8 @@ pub struct ChatMessage {
     pub login: String,
     pub user_id: String,
     pub message: String,
+    /// Sent with `/me`.
+    pub action: bool,
     pub color: Option<String>,
     pub badges: Vec<(String, String)>,
     pub emotes: Vec<EmoteRange>,
@@ -334,12 +336,20 @@ fn parse_reply(tags: &str) -> Option<ReplyParent> {
     let display_name = Some(tag("reply-parent-display-name"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| user_login.clone());
+    let body = tag("reply-parent-msg-body");
     Some(ReplyParent {
         msg_id: msg_id.to_string(),
         user_login,
         display_name,
-        body: tag("reply-parent-msg-body"),
+        body: action_text(&body).map_or_else(|| body.clone(), str::to_string),
     })
+}
+
+// `/me waves` comes as "\u{1}ACTION waves\u{1}". The emote ranges count from
+// the text inside.
+fn action_text(message: &str) -> Option<&str> {
+    let text = message.strip_prefix("\u{1}ACTION ")?;
+    Some(text.strip_suffix('\u{1}').unwrap_or(text).trim_end())
 }
 
 // Twitch starts a reply with "@parentlogin ". The context line already names
@@ -403,9 +413,11 @@ fn parse_own_message(userstate: &str, sent: &OutgoingMessage, fallback_name: Opt
         .map_or_else(|| format!("self-{}", ECHO_SEQ.fetch_add(1, Ordering::Relaxed)), str::to_string);
 
     let mut emotes = Vec::new();
+    let action = sent.text.strip_prefix("/me ");
+    let text = action.unwrap_or(&sent.text);
     let message = match &sent.reply {
-        Some(r) => strip_reply_mention(&sent.text, &mut emotes, &r.user_login),
-        None => sent.text.clone(),
+        Some(r) => strip_reply_mention(text, &mut emotes, &r.user_login),
+        None => text.to_string(),
     };
 
     ChatMessage {
@@ -414,6 +426,7 @@ fn parse_own_message(userstate: &str, sent: &OutgoingMessage, fallback_name: Opt
         login,
         user_id: String::new(),
         message,
+        action: action.is_some(),
         color: irc_tag(tags, "color").filter(|s| !s.is_empty()).map(ToString::to_string),
         badges: parse_badges(tags),
         emotes,
@@ -429,6 +442,8 @@ fn parse_irc_message(text: &str) -> Option<ChatMessage> {
 
     // Only the end: trimming the start would shift the emote ranges.
     let message = content.trim_end();
+    let action = action_text(message);
+    let message = action.unwrap_or(message);
 
     let id = irc_tag(tags_part, "id").unwrap_or("").to_string();
     let login = irc_source_login(head).to_lowercase();
@@ -470,6 +485,7 @@ fn parse_irc_message(text: &str) -> Option<ChatMessage> {
         login,
         user_id: irc_tag(tags_part, "user-id").unwrap_or("").to_string(),
         message,
+        action: action.is_some(),
         color,
         badges,
         emotes,
@@ -535,6 +551,24 @@ user-id=7 :child!child@child.tmi.twitch.tv PRIVMSG #dallas :@Parent_User hi Kapp
         let chars: Vec<char> = msg.message.chars().collect();
         let name: String = chars[msg.emotes[0].start..=msg.emotes[0].end].iter().collect();
         assert_eq!(name, "Kappa");
+    }
+
+    #[test]
+    fn me_messages_lose_their_wrapper() {
+        let line = "@display-name=Bob;emotes=25:6-10;id=m-2;user-id=7 :bob!bob@bob.tmi.twitch.tv PRIVMSG #dallas :\u{1}ACTION waves Kappa\u{1}\r";
+        let msg = parse_irc_message(line).unwrap();
+        assert!(msg.action);
+        assert_eq!(msg.message, "waves Kappa");
+        assert_eq!(&msg.message[msg.emotes[0].start..=msg.emotes[0].end], "Kappa");
+
+        let quoting = parse_irc_message("@id=x :a!a@a.tmi.twitch.tv PRIVMSG #dallas :say ACTION now").unwrap();
+        assert!(!quoting.action);
+        assert_eq!(quoting.message, "say ACTION now");
+
+        let sent = OutgoingMessage { text: "/me waves".into(), reply: None };
+        let echo = parse_own_message(":tmi.twitch.tv USERSTATE #dallas", &sent, Some("me"));
+        assert!(echo.action);
+        assert_eq!(echo.message, "waves");
     }
 
     #[test]
