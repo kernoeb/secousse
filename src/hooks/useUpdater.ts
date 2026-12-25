@@ -12,6 +12,8 @@ async function releaseUpdate(update: Update): Promise<void> {
 export function useUpdater(): void {
   useEffect(() => {
     if (import.meta.env.DEV) return;
+    // On macOS, `mac_update.rs` does it: Cmd+Q never closes the window.
+    if (navigator.userAgent.includes("Macintosh")) return;
 
     let disposed = false;
     let unlisten: (() => void) | undefined;

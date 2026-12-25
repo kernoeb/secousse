@@ -3,6 +3,8 @@ pub mod chat;
 pub mod emotes;
 pub mod emote_decoder;
 #[cfg(target_os = "macos")]
+mod mac_update;
+#[cfg(target_os = "macos")]
 mod menu;
 
 use log::{info, debug, error};
@@ -695,6 +697,9 @@ pub fn run() {
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             apply_dark_titlebar(&window);
 
+            #[cfg(target_os = "macos")]
+            mac_update::start(app.handle());
+
             // Safety fallback: Force show window after 2s if frontend doesn't signal ready
             // This prevents the app from being "invisible" if JS crashes
             let window_clone = window.clone();
@@ -782,6 +787,12 @@ pub fn run() {
             show_main_window, open_popout, set_menu_language,
             emote_decoder::decode_emote
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::RunEvent::Exit) {
+                mac_update::install(_app);
+            }
+        });
 }
