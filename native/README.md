@@ -25,6 +25,22 @@ The login is kept by the desktop's Secret Service (GNOME Keyring, KWallet). With
 
 A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `native/` or the workflow itself.
 
+## Releases
+
+A `native-v1.2.3` tag builds version 1.2.3 and puts it in a **draft** release (`.github/workflows/native-release.yml`). The version comes from the tag and must be above the last Tauri one. Publishing the draft by hand is what updates people:
+
+| File | Read by | Gives |
+|---|---|---|
+| `native.json`, `latest.json.sig` | the native app | the new version |
+| `latest.json` | the Tauri app on Windows, and on Macs before 0.4.5 | the native app on Windows (`.exe` installs), 0.4.5 on a Mac |
+| `macos-native.json` | the Tauri app 0.4.5 on Apple Silicon with macOS 14 | the native app |
+| `macos-tauri.json` | the Tauri app 0.4.5 on other Macs | nothing newer than 0.4.5 |
+
+- The Tauri app 0.4.5 must be published first: the workflow refuses to run without it.
+- Linux and the Windows `.msi` have no entry, so they stay on the Tauri app.
+- Every app reads the newest release: after the first native one, a release without these files stops the updates.
+- Secrets: `NATIVE_UPDATE_KEY` (the key of `updater.publicKey`), and the Tauri app's two.
+
 ## The Tauri app's taskbar pin (Windows)
 
 The two apps live in different folders, so a taskbar pin of the Tauri app would keep opening the old one. At each start, the app points such a pin at itself. `Secousse.exe --fix-pin` does only that, without a window: an installer must run it before it removes the Tauri app, whose uninstaller deletes the pins that open it.
