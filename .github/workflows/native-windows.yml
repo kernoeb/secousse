@@ -388,6 +388,8 @@ jobs:
           bad=0; check() { if eval "$2"; then echo "ok: $1"; else echo "::error::$1"; bad=1; fi; }
           version() { plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist; }
           python3 -m http.server 8123 --directory site & server=$!
+          # The app looks once, as it starts.
+          curl -sf --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://localhost:8123/macos-native.json
           echo "installed: $(version)"
           open $app
           for _ in $(seq 1 90); do grep -q 'Update downloaded' "$log" 2>/dev/null && break; sleep 1; done
