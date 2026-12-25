@@ -343,11 +343,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      # The last Tauri version: it installs its update after Cmd+Q too.
+      - uses: actions/checkout@v7
+        with:
+          ref: fix/mac-updates
+          path: tauri
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            ./src-tauri -> target
+            tauri/src-tauri -> target
             native
       - uses: oven-sh/setup-bun@v2
         with:
@@ -356,11 +361,13 @@ jobs:
         with:
           version: 0.11.0
       - run: bun install --frozen-lockfile
+        working-directory: tauri
       - name: The Tauri app
+        working-directory: tauri
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: |
-          mkdir site
+          mkdir ../site
           bun run tauri signer generate --ci -p test -w test.key > /dev/null
           jq -n --arg key "$(cat test.key.pub)" '{bundle: {createUpdaterArtifacts: false}, plugins: {updater: {
             pubkey: $key, endpoints: ["http://localhost:8123/latest.json"], dangerousInsecureTransportProtocol: true}}}' > test.json
@@ -370,8 +377,8 @@ jobs:
         run: |
           (cd native && nsh package --target macos --arch arm64 --sign - -o ../out)
           cp out/Secousse-*-macos-aarch64.tar.gz site/update.tar.gz
-          bun run tauri signer sign -f test.key -p test site/update.tar.gz > /dev/null
-          jq -n --arg s "$(cat site/update.tar.gz.sig)" '{version: "9.0.0", platforms: {"darwin-aarch64": {url: "http://localhost:8123/update.tar.gz", signature: $s}}}' > site/latest.json
+          (cd tauri && bun run tauri signer sign -f test.key -p test ../site/update.tar.gz > /dev/null)
+          jq -n --arg s "$(cat site/update.tar.gz.sig)" '{version: "9.0.0", platforms: {"darwin-aarch64": {url: "http://localhost:8123/update.tar.gz", signature: $s}}}' > site/macos-native.json
           ls -l site
       - name: Tauri to native
         run: |
@@ -382,17 +389,12 @@ jobs:
           version() { plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist; }
           python3 -m http.server 8123 --directory site & server=$!
           echo "installed: $(version)"
-          downloaded() { for _ in $(seq 1 90); do grep -q 'Update downloaded' "$log" 2>/dev/null && break; sleep 1; done; }
-          open $app; downloaded; sleep 3
-          osascript -e 'tell application "System Events" to tell process "Secousse" to keystroke "q" using command down'
-          for _ in $(seq 1 30); do pgrep -x Secousse > /dev/null || break; sleep 1; done
-          echo "after Cmd+Q: $(version), running: $(pgrep -x Secousse || echo no)"
-          rm -f "$log"
-          open $app; downloaded
-          grep useUpdater "$log" || true
+          open $app
+          for _ in $(seq 1 90); do grep -q 'Update downloaded' "$log" 2>/dev/null && break; sleep 1; done
+          grep '\[updater\]' "$log" || true
           check 'the Tauri app downloaded the update' "grep -q 'Update downloaded' '$log'"
           screencapture -x before.png || true
-          osascript -e 'tell application "System Events" to tell process "Secousse" to click (first button of first window whose subrole is "AXCloseButton")'
+          osascript -e 'tell application "System Events" to tell process "Secousse" to keystroke "q" using command down'
           for _ in $(seq 1 60); do pgrep -x Secousse > /dev/null || break; sleep 1; done
           check 'it quit' '! pgrep -x Secousse > /dev/null'
           echo "installed: $(version)"
