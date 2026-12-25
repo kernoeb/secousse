@@ -1128,7 +1128,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "plays a live, with sound"]
-    #[allow(clippy::print_stdout, reason = "its results")]
+    #[allow(clippy::print_stdout, clippy::cast_precision_loss, reason = "its results, and a small index")]
     fn applies_the_volume() {
         use super::{demux, get, out, parse_playlist};
         use std::time::{Duration, Instant};
@@ -1162,20 +1162,30 @@ mod tests {
             player.set_rate(1.0, Some(0.0));
             let begin = Instant::now();
             let (mut sum, mut n, mut then) = (0.0_f32, 0.0_f32, after);
+            // The loudest reading of each quarter of a second: shows when a change is heard.
+            let mut quarters = [0.0_f32; 20];
             while player.clock() < 5.0 && begin.elapsed() < Duration::from_secs(15) {
                 if player.clock() > 0.5 && let Some(v) = then.take() {
                     player.set_volume(v);
                 }
-                if player.clock() > 1.0 {
-                    sum += out::sound_level();
+                let (now, heard) = (player.clock(), out::sound_level());
+                if let Some(q) = quarters.iter_mut().enumerate().find(|(i, _)| now < (*i as f64 + 1.0) / 4.0).map(|(_, q)| q) {
+                    *q = q.max(heard);
+                }
+                if now > 1.0 {
+                    sum += heard;
                     n += 1.0;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
             println!("volume {before} then {after:?}: level {:.4} over {n} readings", sum / n.max(1.0));
+            println!("  by quarter of a second: {}", quarters.map(|q| format!("{q:.4}")).join(" "));
             sum / n.max(1.0)
         };
         let (loud, low, lowered) = (level(0.3, None), level(0.001, None), level(0.3, Some(0.001)));
+        for _ in 0..3 {
+            level(0.3, Some(0.001));
+        }
         assert!(loud > 0.0, "no sound");
         assert!(low < loud * 0.3, "set before: {low} against {loud}");
         assert!(lowered < loud * 0.3, "set while playing: {lowered} against {loud}");
