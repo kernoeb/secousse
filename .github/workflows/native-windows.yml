@@ -103,7 +103,7 @@ jobs:
 
   # What a user would install, for x64 PCs. Kept with the run, never released.
   package:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[migrate]') }}
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -210,6 +210,131 @@ jobs:
           name: package-window
           path: native/package.png
           if-no-files-found: warn
+
+  # The Tauri app as users have it, except for where it looks for updates and
+  # the key it trusts: one made here and thrown away.
+  tauri-app:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[migrate]') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3"
+      - run: bun install --frozen-lockfile
+      - name: Build
+        run: |
+          mkdir out
+          bun run tauri signer generate --ci -p test -w out/test.key > /dev/null
+          jq -n --arg key "$(cat out/test.key.pub)" '{bundle: {createUpdaterArtifacts: false}, plugins: {updater: {
+            pubkey: $key, endpoints: ["http://localhost:8123/latest.json"], dangerousInsecureTransportProtocol: true}}}' > out/test.json
+          bun run tauri build --bundles nsis --config out/test.json
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe out/tauri-setup.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tauri-app
+          path: out
+          retention-days: 1
+
+  # The Tauri app updates itself to the native one.
+  migrate:
+    needs: [package, tauri-app]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3"
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: tauri-app
+          path: tauri
+      - uses: actions/download-artifact@v8
+        with:
+          name: Secousse-setup.exe
+          path: site
+          skip-decompress: true
+      - name: The update
+        run: |
+          Get-ChildItem site, tauri | Select-Object Name, Length
+          $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Select-Object -Last 2 }
+          & $nsis /V2 "/DSETUP=$PWD\site\Secousse-setup.exe" "/DOUT=$PWD\site\update.exe" native\tools\migrate.nsi
+          & $nsis /V2 "/DSETUP=$env:SystemRoot\System32\where.exe" "/DOUT=$PWD\broken.exe" native\tools\migrate.nsi
+          bun run tauri signer sign -f tauri\test.key -p test site\update.exe | Out-Null
+          @{ version = '9.0.0'; platforms = @{ 'windows-x86_64-nsis' = @{ url = 'http://localhost:8123/update.exe'; signature = (Get-Content -Raw site\update.exe.sig).Trim() } } } |
+            ConvertTo-Json -Depth 5 | Set-Content site\latest.json
+          Get-ChildItem site | Select-Object Name, Length
+      - name: Tauri to native
+        run: |
+          $old = "$env:LOCALAPPDATA\Secousse"
+          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+          $pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $list = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+          function Target($file) { if (Test-Path $file) { (New-Object -ComObject WScript.Shell).CreateShortcut($file).TargetPath } else { 'none' } }
+          function Check($what, $ok) { if ($ok) { "ok: $what" } else { Write-Host "::error::$what"; $script:bad = $true } }
+
+          Start-Process tauri\tauri-setup.exe -ArgumentList '/S' -Wait
+          New-Item -Force -ItemType Directory $pins | Out-Null
+          $link = Get-ChildItem $menu -Recurse -Filter 'Secousse.lnk' | Select-Object -First 1
+          Copy-Item $link.FullName "$pins\Secousse.lnk"
+          Copy-Item $link.FullName "$desktop\Secousse.lnk" -Force
+
+          # An update that cannot install leaves the Tauri app as it was.
+          $p = Start-Process .\broken.exe -ArgumentList '/P','/UPDATE' -Wait -PassThru
+          Check "a broken update says so ($($p.ExitCode))" ($p.ExitCode -eq 3)
+          Check 'a broken update leaves the Tauri app' ((Test-Path "$old\Secousse.exe") -and (Test-Path "$list\Secousse") -and (Target "$pins\Secousse.lnk") -eq "$old\Secousse.exe")
+
+          $server = Start-Process python -ArgumentList '-m','http.server','8123','--directory','site' -PassThru -WindowStyle Hidden
+          $app = Start-Process "$old\Secousse.exe" -PassThru
+          $logs = "$env:LOCALAPPDATA\com.kernoeb.secousse\logs"
+          foreach ($i in 1..90) { Start-Sleep 1; if (Select-String -Quiet 'Update downloaded' "$logs\*.log") { break } }
+          Get-Content "$logs\*.log" | Select-String 'useUpdater'
+          Check 'the Tauri app downloaded the update' (Select-String -Quiet 'Update downloaded' "$logs\*.log")
+          $app.Refresh(); $app.CloseMainWindow() | Out-Null
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while ((Test-Path $old) -and $clock.Elapsed.TotalSeconds -lt 120) { Start-Sleep -Milliseconds 500 }
+          "moved in $([int]$clock.Elapsed.TotalSeconds) s"
+          Start-Sleep 3
+
+          $new = (Get-ItemProperty "$list\com.kernoeb.secousse_is1").InstallLocation.TrimEnd('\') + '\Secousse.exe'
+          Check 'the native app is installed' (Test-Path $new)
+          Check 'the Tauri app is gone' (-not (Test-Path $old))
+          Check 'the Tauri app left the list of apps' (-not (Test-Path "$list\Secousse"))
+          Check 'no window came back' (-not (Get-Process Secousse -ErrorAction SilentlyContinue))
+          foreach ($l in "$pins\Secousse.lnk", "$desktop\Secousse.lnk", (Get-ChildItem $menu -Recurse -Filter 'Secousse.lnk').FullName) { Check "$l opens $(Target $l)" ((Target $l) -eq $new) }
+
+          # A login as the Tauri app keeps it. Twitch refuses this one.
+          $settings = "$env:APPDATA\com.kernoeb.secousse\settings.bin"
+          $s = Get-Content -Raw $settings | ConvertFrom-Json -AsHashtable
+          $id = $s.device_id
+          $s.access_token = 'not-a-real-login'
+          $s | ConvertTo-Json | Set-Content $settings
+          Start-Process "$pins\Secousse.lnk"
+          Start-Sleep 25
+          $app = Get-Process Secousse -ErrorAction SilentlyContinue
+          Check 'the pin starts the native app' ($app.Path -eq $new)
+          $log = "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log"
+          Check 'the login moved' (Select-String -Quiet 'moved the Tauri login' $log)
+          $s = Get-Content -Raw $settings | ConvertFrom-Json -AsHashtable
+          Check 'the login left the plain file, the device id stayed' (-not $s.ContainsKey('access_token') -and $id -and $s.device_id -eq $id)
+          Get-Content $log | Select-String -NotMatch device_id | Select-Object -Last 12
+          $app | Stop-Process; $server | Stop-Process
+          if ($bad) { exit 1 }
 
   # The same for Apple Silicon Macs. Signed ad hoc: macOS warns at first open.
   # Built on Intel: GitHub often has no Apple Silicon machine free.

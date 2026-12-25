@@ -9,17 +9,18 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED
 use windows::Win32::UI::Shell::{IShellLinkW, SHCNE_UPDATEITEM, SHCNF_PATHW, SHChangeNotify, SLGP_RAWPATH, ShellLink};
 use windows::core::{HSTRING, Interface, Result};
 
-/// Given by an installer: does only this, without a window.
+/// Given by an installer, with the old app's file: does only this, without a window.
 const FLAG: &str = "--fix-pin";
 
 /// Points the pin at this app. Before the window, and on its own thread.
 pub fn start() {
-    if std::env::args().any(|a| a == FLAG) {
-        take_over();
+    let mut asked = std::env::args_os().skip_while(|a| a != FLAG);
+    if asked.next().is_some() {
+        take_over(asked.next().map(PathBuf::from));
         std::process::exit(0);
     }
     if !secousse_core::scratch_profile() {
-        std::thread::spawn(take_over);
+        std::thread::spawn(|| take_over(None));
     }
 }
 
@@ -27,10 +28,10 @@ fn folder(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable).map(PathBuf::from)
 }
 
-fn take_over() {
+fn take_over(old: Option<PathBuf>) {
     let Some(new) = std::env::current_exe().ok().filter(|exe| installed(exe)) else { return };
     let (Some(local), Some(roaming)) = (folder("LOCALAPPDATA"), folder("APPDATA")) else { return };
-    let old = local.join(r"Secousse\Secousse.exe");
+    let old = old.unwrap_or_else(|| local.join(r"Secousse\Secousse.exe"));
     let Ok(pins) = std::fs::read_dir(roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")) else { return };
     for pin in pins.flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))) {
         match retarget(&pin, &old, &new) {
