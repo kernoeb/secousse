@@ -296,7 +296,6 @@ fn live_view(
             show().then(|| live_badge(n, rewound, move || !compact.get() || wide.get()))
         }))
         .child(dynamic(move || show().then(|| controls(ctx, s, force, compact, fullscreen, rewind, width))))
-        .child(dynamic(move || s.menu.get().then(|| quality_menu(ctx, s))))
 }
 
 /// LIVE and the viewer count, top left; grey with a dim dot while rewound.
@@ -441,8 +440,10 @@ fn controls(
         .child(hint)
         .child(mute)
         .child(slider);
-    let quality = move || view()
+    let anchor = element_ref();
+    let quality = move || view().child(view()
         .test_id("quality")
+        .element_ref(&anchor)
         .flex_row()
         .items_center()
         .gap(px(4.0))
@@ -452,7 +453,8 @@ fn controls(
         .hover(|st| st.bg(ca(WHITE, 0.2)))
         .on_press(move || s.menu.update(|m| *m = !*m))
         .child(lucide(Lucide::Settings, 20.0, WHITE))
-        .child(text(move || s.choice.get().unwrap_or_else(|| t("player.auto"))).text_size(px(12.0)).text_color(c(WHITE)));
+        .child(text(move || s.choice.get().unwrap_or_else(|| t("player.auto"))).text_size(px(12.0)).text_color(c(WHITE))))
+        .child(dynamic(move || s.menu.get().then(|| quality_menu(ctx, s, &anchor))));
     let full = dynamic(move || {
         fullscreen().map(|f| {
             view()
@@ -524,7 +526,7 @@ fn slider(s: State, set: impl Fn(f64) + Copy + 'static) -> View {
         )
 }
 
-fn quality_menu(ctx: Ctx, s: State) -> View {
+fn quality_menu(ctx: Ctx, s: State, anchor: &ElementRef) -> Overlay {
     let pick = move |level: Option<(String, u32)>| {
         let height = level.as_ref().map_or(-1, |(_, h)| i64::from(*h));
         s.choice.set(level.map(|(n, _)| n));
@@ -546,23 +548,21 @@ fn quality_menu(ctx: Ctx, s: State) -> View {
             .child(on.then(|| label("✓", 12.0, TWITCH)))
     };
     let levels = s.levels.get();
-    view()
-        .absolute()
-        .inset(px(0.0))
-        // A press outside the menu closes it.
-        .on_press(move || s.menu.set(false))
+    overlay()
+        .anchor(anchor)
+        .placement(Placement::Top)
+        .align(Align::End)
+        // Above the timeline.
+        .offset(px(16.0))
+        .on_press_outside(move |_: &Point<Points>| s.menu.set(false))
         .child(
             view()
-                .absolute()
-                .bottom(px(60.0))
-                .right(px(8.0))
                 .min_w(px(140.0))
                 .rounded(px(8.0))
                 .overflow_hidden()
                 .bg(c(ELEVATED))
                 .border_1()
                 .border_color(c(BORDER))
-                .on_press(|| {})
                 .child(view().p(px(8.0)).border_b_1().border_color(c(BORDER)).child(tl("player.quality", 12.0, MUTED).font_weight(FontWeight::SEMIBOLD)))
                 .child(
                     scroll()

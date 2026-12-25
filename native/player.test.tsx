@@ -43,6 +43,17 @@ test("controls, grid and pop-out", async () => {
     await app.press("id:quality");
     await app.press("text:Auto");
     expect(app.nativeProps(`id:video-${first}`)?.props).toMatchObject({ quality: null });
+    // A press anywhere else closes the menu, and so does its button.
+    for (const elsewhere of [`id:video-layer-${second}`, "Following", "Browse", "id:quality"]) {
+      await app.hover(`id:player-${first}`);
+      await app.press("id:quality");
+      expect(app.texts()).toContain("Quality");
+      await app.press(elsewhere);
+      await app.wait(300);
+      expect({ elsewhere, open: app.texts().includes("Quality") }).toEqual({ elsewhere, open: false });
+    }
+    await app.press(`id:video-layer-${first}`);
+    await app.hover(`id:player-${first}`);
     // The unfocused tile is muted.
     expect(app.nativeProps(`id:video-${second}`)?.props).toMatchObject({ muted: true });
     await app.press("id:play");
