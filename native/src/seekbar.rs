@@ -9,9 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nsh_core::JsonValue;
 use nsh_core::prelude::*;
+use nsh_core::{TouchEvent, TouchPhase};
 use nsh_icon_lucide::Lucide;
 use serde_json::json;
 
+use crate::controls::Idle;
 use crate::i18n::{t, tf};
 use crate::state::Ctx;
 use crate::style::{BORDER, ELEVATED, TWITCH, WHITE, c, ca, label, tl};
@@ -62,6 +64,8 @@ pub struct Rewind {
     held: Signal<bool>,
     /// The broadcast whose VOD Twitch refused (sub-only, deleted).
     blocked: Signal<Option<String>>,
+    /// The player's: a seek from the keyboard shows its controls.
+    idle: Idle,
     now: Signal<f64>,
     /// The tile's, which owns these signals: the VOD token loads under it, not
     /// under the timeline, which an info refresh rebuilds.
@@ -82,7 +86,7 @@ pub enum Slot {
 }
 
 impl Rewind {
-    fn new(ctx: Ctx, channel: &str) -> Rewind {
+    fn new(ctx: Ctx, channel: &str, idle: Idle) -> Rewind {
         static IDS: AtomicU64 = AtomicU64::new(0);
         let now = signal(crate::time::now_ms());
         set_interval(std::time::Duration::from_secs(1), move || now.set(crate::time::now_ms()));
@@ -97,6 +101,7 @@ impl Rewind {
             started: signal(false),
             held: signal(false),
             blocked: signal(None),
+            idle,
             now,
             owner: Owner::current(),
         };
@@ -255,8 +260,8 @@ fn behind(seconds: f64) -> String {
 
 /// The rewind state of a player on `channel`. The player's `rewind` prop
 /// reads [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
-pub fn attach(ctx: Ctx, slot: Slot, channel: &str) -> Rewind {
-    let rw = Rewind::new(ctx, channel);
+pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
+    let rw = Rewind::new(ctx, channel, idle);
     match slot {
         Slot::Grid => {
             let key = channel.to_owned();
@@ -287,12 +292,14 @@ fn bind_arrows(target: impl Fn() -> Option<Rewind> + Copy + 'static) {
     let options = KeyOptions { repeat: true, ..KeyOptions::default() };
     on_key_with("left", options, move |_: &str| {
         if let Some(rw) = focused_tile() {
+            rw.idle.mark();
             rw.skip(-SKIP);
         }
     });
     // Live is already the furthest point: only a rewound player moves forward.
     on_key_with("right", options, move |_: &str| {
         if let Some(rw) = focused_tile().filter(|rw| untracked(|| rw.rewound())) {
+            rw.idle.mark();
             rw.skip(SKIP);
         }
     });
@@ -356,22 +363,21 @@ pub fn timeline(rw: Rewind) -> View {
         .justify_center()
         .cursor(Cursor::Pointer)
         .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
-        .on_press_down(move |e: &PressEvent| {
-            drag.set(Some(fraction_at(e.position.x.0)));
-            dragging.set(true);
-        })
-        .on_mouse_move(move |e: &MouseEvent| {
-            let f = fraction_at(e.position.x.0);
-            hover.set(Some(f));
-            if drag.get_untracked().is_some() {
-                drag.set(Some(f));
-            }
-        })
+        .on_mouse_move(move |e: &MouseEvent| hover.set(Some(fraction_at(e.position.x.0))))
         .on_mouse_leave(move |_: &MouseEvent| hover.set(None))
-        .on_press_up(move || {
+        // Touches, not mouse moves: they go on once the mouse is off the bar.
+        .on_touch(move |e: &TouchEvent| {
+            if let (TouchPhase::Start | TouchPhase::Move, Some(p)) = (e.phase, e.points.first()) {
+                drag.set(Some(fraction_at(p.location.x.0)));
+                dragging.set(true);
+                return;
+            }
             dragging.set(false);
             let Some(f) = drag.get_untracked() else { return };
             drag.set(None);
+            if e.phase == TouchPhase::Cancel {
+                return;
+            }
             let Some(b) = untracked(|| rw.broadcast()) else { return };
             let elapsed = untracked(|| rw.elapsed(&b));
             let target = f64::from(f) * elapsed;

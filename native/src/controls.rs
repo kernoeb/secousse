@@ -9,6 +9,7 @@ use nsh_core::element::desktop::current_window;
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
+use nsh_core::{TouchEvent, TouchPhase};
 use nsh_icon_lucide::Lucide;
 use serde_json::json;
 
@@ -106,6 +107,8 @@ struct State {
     muted: Signal<bool>,
     volume: Signal<f64>,
     volume_hover: Signal<bool>,
+    /// The volume thumb is held, wherever the mouse is.
+    volume_held: Signal<bool>,
     /// The renditions (name, height), best first.
     levels: Signal<Vec<(String, u32)>>,
     /// The quality picked: None for Auto.
@@ -128,6 +131,7 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
         muted: signal(false),
         volume: signal(volume),
         volume_hover: signal(false),
+        volume_held: signal(false),
         levels: signal(Vec::new()),
         choice: signal(None),
         initialized: signal(false),
@@ -190,10 +194,10 @@ fn live_view(
     focus: Option<Rc<dyn Fn()>>,
 ) -> View {
     let focus_layer = focus.clone();
-    let rewind = slot.map(|slot| crate::seekbar::attach(ctx, slot, channel));
+    let idle = Idle::new();
+    let rewind = slot.map(|slot| crate::seekbar::attach(ctx, slot, channel, idle));
     // A grid of several goes fullscreen from its bar only.
     let fullscreen = move || fullscreen.filter(|_| !compact.get());
-    let idle = Idle::new();
     // A new player: back from offline, or a new broadcast.
     untracked(|| {
         s.loading.set(true);
@@ -201,7 +205,7 @@ fn live_view(
     });
     let dragging = move || rewind.is_some_and(crate::seekbar::Rewind::dragging);
     // A memo: controls rebuilt while they stay shown would drop a drag on the timeline.
-    let shown = computed(move || idle.active.get() || s.paused.get() || s.menu.get() || dragging());
+    let shown = computed(move || idle.active.get() || s.paused.get() || s.menu.get() || s.volume_held.get() || dragging());
     let show = move || shown.get();
     let rewound = move || rewind.is_some_and(crate::seekbar::Rewind::rewound);
     let saved_height = ctx.prefs.with_untracked(|p| p.preferred_quality_height);
@@ -395,8 +399,9 @@ fn controls(
         .hover(|st| st.bg(ca(WHITE, 0.2)))
         .on_press(move || s.paused.update(|p| *p = !*p))
         .child(dynamic(move || lucide(if s.paused.get() { Lucide::Play } else { Lucide::Pause }, 20.0, WHITE)));
+    let volume_open = move || s.volume_hover.get() || s.volume_held.get();
     let hint = dynamic(move || {
-        s.volume_hover.get().then(|| {
+        volume_open().then(|| {
             let text = if force.get() {
                 t("player.mutedUnfocused")
             } else if s.muted.get() {
@@ -431,7 +436,7 @@ fn controls(
             let off = s.muted.get() || s.volume.get() == 0.0;
             lucide(if off { Lucide::VolumeX } else { Lucide::Volume2 }, 20.0, WHITE)
         }));
-    let slider = dynamic(move || (s.volume_hover.get() && !force.get()).then(|| slider(s, set_volume)));
+    let slider = dynamic(move || (volume_open() && !force.get()).then(|| slider(s, set_volume)));
     let volume = view()
         .flex_row()
         .items_center()
@@ -503,18 +508,24 @@ fn slider(s: State, set: impl Fn(f64) + Copy + 'static) -> View {
     };
     #[allow(clippy::cast_possible_truncation, reason = "0 to 1")]
     let left = move || px(if s.muted.get() { 0.0 } else { s.volume.get() as f32 } * (SLIDER_WIDTH - THUMB));
+    // Gone while held, it never hears the release.
+    cleanup(move || {
+        s.volume_held.try_set(false);
+    });
     view()
+        .test_id("volume-slider")
         .w(px(SLIDER_WIDTH))
         .h(px(28.0))
         .justify_center()
         .cursor(Cursor::Pointer)
-        .on_press_down(move |e: &PressEvent| set(at(e.position.x.0)))
-        .on_mouse_move(move |e: &MouseEvent| {
-            if e.pressed_button.is_some() {
-                set(at(e.position.x.0));
+        // Touches, not mouse moves: they go on once the mouse is off the slider.
+        .on_touch(move |e: &TouchEvent| {
+            s.volume_held.set(matches!(e.phase, TouchPhase::Start | TouchPhase::Move));
+            if let (true, Some(p)) = (s.volume_held.get_untracked(), e.points.first()) {
+                set(at(p.location.x.0));
             }
         })
-        .child(view().h(px(4.0)).rounded(px(2.0)).bg(ca(WHITE, 0.3)))
+        .child(view().h(px(4.0)).rounded(px(2.0)).bg(ca(WHITE, 0.3)).pointer_events(PointerEvents::None))
         .child(
             view()
                 .absolute()
@@ -522,7 +533,8 @@ fn slider(s: State, set: impl Fn(f64) + Copy + 'static) -> View {
                 .left(left)
                 .size(px(THUMB))
                 .rounded(px(THUMB / 2.0))
-                .bg(c(WHITE)),
+                .bg(c(WHITE))
+                .pointer_events(PointerEvents::None),
         )
 }
 
