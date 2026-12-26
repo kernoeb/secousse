@@ -386,6 +386,15 @@ impl Ctx {
 
     /// Starts the work that runs on its own: the first loads, the refreshes.
     pub fn start(self) {
+        if let Some(demo) = crate::demo::get() {
+            let list = demo.channels();
+            self.me.set(demo.me());
+            self.auth_resolved.set(true);
+            self.info.set(list.iter().map(|c| (c.login.clone(), c.clone())).collect());
+            self.top.set(list.clone());
+            self.followed.set(list);
+            return;
+        }
         self.resolve_login();
         self.load_top(false);
         for ch in self.channels() {

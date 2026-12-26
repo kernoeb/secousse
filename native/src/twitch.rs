@@ -37,6 +37,9 @@ pub fn variants(login: &str) -> Result<Vec<Variant>, Error> {
     if let Ok(url) = std::env::var("SECOUSSE_REPLAY") {
         return Ok(vec![Variant { name: "replay".into(), url, bandwidth: 0, height: 0 }]);
     }
+    if let Some(url) = crate::demo::get().and_then(|d| d.videos.get(login)) {
+        return Ok(vec![Variant { name: "1080p60".into(), url: url.clone(), bandwidth: 0, height: 1080 }]);
+    }
     let payload = serde_json::json!({
         "operationName": "PlaybackAccessToken",
         "variables": {

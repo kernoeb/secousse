@@ -63,4 +63,6 @@ SECOUSSE_DATA_DIR=/tmp/secousse-test nsh test --target macos --release chat.test
 
 `SECOUSSE_DATA_DIR` replaces the data folder (`prefs.json`, `device_id`) and also keeps the app away from the keychain: it starts logged out and a login is not saved. `nsh test` passes the variable on to the app, headless or with `--target`.
 
+A `demo.json` in that folder starts the app in demo mode, as in the README's pictures: a made-up account, with the channels, videos and chat of the file. `src/demo.rs` describes its fields.
+
 `SECOUSSE_REPLAY=<playlist URL>` plays that media playlist instead of the channel's, for example a recorded ad served from this computer.
