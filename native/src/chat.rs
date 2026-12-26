@@ -12,6 +12,7 @@ use std::time::Duration;
 use nsh_core::element::input;
 use nsh_core::platform::HourCycle;
 use nsh_core::prelude::*;
+use nsh_core::{TouchEvent, TouchPhase};
 use nsh_icon_lucide::Lucide;
 use secousse_core::{ChatClear, ChatEvent, ChatMessage, EmoteRange, ReplyParent};
 
@@ -867,14 +868,32 @@ impl Panel {
         if !self.following.get_untracked() {
             return;
         }
+        batch(|| {
+            self.following.set(false);
+            self.keep_lines();
+        });
+    }
+
+    /// New lines wait: the ones shown now stay where they are.
+    fn keep_lines(self) {
         let live = self
             .channel()
             .and_then(|ch| self.hub.lines.with_untracked(|m| m.get(&ch).map(|v| v.iter().cloned().collect::<Vec<_>>())))
             .unwrap_or_default();
-        batch(|| {
-            self.following.set(false);
-            self.snapshot.set(Some(Rc::new(live)));
-        });
+        self.snapshot.set(Some(Rc::new(live)));
+    }
+
+    /// Under a finger the lines stand still, so that a long press answers the
+    /// one it began on.
+    fn on_touch(self, e: &TouchEvent) {
+        if !self.following.get_untracked() {
+            return;
+        }
+        match e.phase {
+            TouchPhase::Start if self.logged_in() => self.keep_lines(),
+            TouchPhase::End | TouchPhase::Cancel => self.snapshot.set(None),
+            _ => {}
+        }
     }
 
     fn follow(self) {
@@ -996,6 +1015,14 @@ fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: 
 #[cfg(target_os = "android")]
 pub fn fill(ctx: Ctx, hub: Hub, source: Source) -> View {
     let p = follow_source(ctx, hub, source.channel, source.subscriber);
+    // Back drops the answer first.
+    on_back_press(move || {
+        let answering = !ctx.mini.get_untracked() && p.reply_to.with_untracked(Option::is_some);
+        if answering {
+            p.reply_to.set(None);
+        }
+        answering
+    });
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -1157,6 +1184,7 @@ fn messages(p: Panel) -> AnyElement {
         .on_momentum_end(move |_: &Point<Points>| {
             p.user_scroll.replace(false);
         })
+        .on_touch(move |e: &TouchEvent| p.on_touch(e))
     })
     .flex_1()
     .min_h(px(0.0))
@@ -1182,7 +1210,21 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
         l.login != me && (l.reply.as_ref().is_some_and(|r| r.user_login == me) || mentions(&l.message, me))
     });
     let channel_id = p.channel_id();
-    let mut v = view().group().relative().py(px(2.0)).select_text();
+    let mut v = view().group().relative().py(px(2.0));
+    let answers = p.logged_in() && l.can_reply();
+    // A finger has no hover for the button: a long press answers, in place of
+    // the one that selects the text.
+    if cfg!(target_os = "android") && answers {
+        let (target, id) = (Line::clone(l), l.id.clone());
+        v = v
+            .on_long_press(move |_: &PressEvent| {
+                haptic(Haptic::Impact(HapticImpact::Medium));
+                p.start_reply(&target);
+            })
+            .style_when(move || p.reply_to.with(|r| r.as_ref().is_some_and(|r| r.msg_id == id)), |s| s.bg(c(HOVER)));
+    } else {
+        v = v.select_text();
+    }
     if mention {
         v = v
             .mx(px(-8.0))
@@ -1216,7 +1258,7 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
         );
     }
     v = v.child(message_text(p, l, &channel_id));
-    if p.logged_in() && l.can_reply() {
+    if answers && !cfg!(target_os = "android") {
         v = v.child(reply_button(p, Line::clone(l)));
     }
     v.into_element()
