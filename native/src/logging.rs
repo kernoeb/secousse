@@ -24,6 +24,10 @@ pub fn dir() -> PathBuf {
 pub fn init() {
     // `cargo run` only calls the components' entry, and the runners call both
     // that one, for every view they make, and the module's.
+    // Android has its own log, where NSH writes ours.
+    if cfg!(target_os = "android") {
+        return;
+    }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(init_once);
 }

@@ -102,6 +102,8 @@ pub struct Ctx {
     /// Stream Together guests by channel id, for the lists.
     pub collabs: Signal<HashMap<String, Vec<model::Guest>>>,
     pub fullscreen: Signal<bool>,
+    /// On a phone, the stream is in the corner, over the lists.
+    pub mini: Signal<bool>,
     /// The channels open in pop-out windows.
     pub popouts: Signal<Vec<String>>,
     /// Channels whose info failed and is being read again soon.
@@ -110,6 +112,15 @@ pub struct Ctx {
     owner: Owner,
     /// The sidebar's width, which slides between open and closed.
     pub sidebar: crate::slide::Slide,
+}
+
+/// Twitch's page to sign in, in the browser.
+fn open_login() {
+    let url = secousse_core::auth::authorize_url();
+    #[cfg(target_os = "android")]
+    crate::android::browse(url);
+    #[cfg(not(target_os = "android"))]
+    drop(open_url(url));
 }
 
 impl Ctx {
@@ -130,6 +141,7 @@ impl Ctx {
             info: signal(HashMap::new()),
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
+            mini: signal(false),
             sidebar: crate::slide::Slide::new(crate::sidebar::width(open)),
             popouts: signal(Vec::new()),
             info_retrying: stored(HashSet::new()),
@@ -160,6 +172,7 @@ impl Ctx {
 
     /// Plays one channel alone, or nothing for the browse page.
     pub fn select(self, login: Option<&str>) {
+        self.mini.set(false);
         self.prefs.update(|p| {
             p.grid_channels = login.map_or_default(|l| vec![l.to_owned()]);
             p.focused_index = 0;
@@ -304,7 +317,7 @@ impl Ctx {
     pub fn login(self) {
         // The server still waits: a closed tab must not leave the button dead.
         if self.logging_in.get_untracked() {
-            drop(open_url(secousse_core::auth::authorize_url()));
+            open_login();
             return;
         }
         self.logging_in.set(true);
@@ -312,12 +325,15 @@ impl Ctx {
         self.spawn(async move {
             let waiting = secousse_core::spawn(secousse_core::auth::catch_token());
             // The server listens before the browser comes back to it.
-            drop(open_url(secousse_core::auth::authorize_url()));
+            open_login();
             match waiting.await {
                 Ok(Ok(token)) => {
                     if let Err(e) = secousse_core::spawn(async move { secousse_core::set_token(Some(token)) }).await {
                         log::warn!("login: {e}");
                     }
+                    logging_in.set(false);
+                    #[cfg(target_os = "android")]
+                    crate::android::come_back().await;
                     self.resolve_login();
                 }
                 Ok(Err(e)) => log::warn!("login: {e:#}"),

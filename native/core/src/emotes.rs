@@ -7,7 +7,7 @@ pub struct Emote {
 }
 
 fn default_client() -> reqwest::Client {
-    reqwest::Client::new()
+    crate::http().build().unwrap_or_default()
 }
 
 pub async fn fetch_7tv_emotes(channel_id: &str) -> Vec<Emote> {

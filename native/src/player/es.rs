@@ -47,6 +47,7 @@ fn rate_index(sample_rate: u32) -> Option<u8> {
     RATES.iter().position(|r| *r == sample_rate).and_then(|i| u8::try_from(i).ok())
 }
 
+#[cfg(not(target_os = "android"))]
 /// An AAC-LC frame behind the ADTS header that says what it is.
 pub fn adts(data: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
     let rate = rate_index(sample_rate).unwrap_or(3);
@@ -65,4 +66,12 @@ pub fn adts(data: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
     ]);
     out.extend_from_slice(data);
     out
+}
+
+/// What an AAC-LC decoder needs to know of raw frames (`AudioSpecificConfig`).
+#[cfg(target_os = "android")]
+pub fn specific_config(sample_rate: u32, channels: u16) -> [u8; 2] {
+    let rate = rate_index(sample_rate).unwrap_or(3);
+    let channels = channels.to_le_bytes()[0] & 0x0f;
+    [(2 << 3) | (rate >> 1), ((rate & 1) << 7) | (channels << 3)]
 }

@@ -5,6 +5,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::{APP_ID, twitch};
+#[cfg(target_os = "android")]
+use keyring_core as keyring;
+
+/// The login goes to Android's own store, encrypted with a key it keeps.
+#[cfg(target_os = "android")]
+pub fn open_store() {
+    match android_native_keyring_store::Store::new() {
+        Ok(store) => keyring::set_default_store(store),
+        Err(e) => log::warn!("no keystore here: the login is not kept ({})", short(&e)),
+    }
+}
 
 const ACCOUNT: &str = "twitch";
 /// Registered as the redirect URI of Secousse's Twitch app.

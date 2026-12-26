@@ -1,6 +1,6 @@
 //! `secousse.player`: our Rust code fetches and demuxes Twitch's segments, and
 //! the system decodes and shows them with the sound on one clock (`av.rs` on
-//! macOS, `wmf.rs` on Windows, `gst.rs` on Linux). We own the buffer, so the catch-up is ours.
+//! macOS, `wmf.rs` on Windows, `gst.rs` on Linux, `android.rs`). We own the buffer, so the catch-up is ours.
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -15,6 +15,8 @@ use nsh_platform_macos as platform;
 use nsh_platform_linux as platform;
 #[cfg(windows)]
 use nsh_platform_windows as platform;
+#[cfg(target_os = "android")]
+use nsh as platform;
 use platform::{ComponentContext, Components, NativeComponent};
 use serde_json::json;
 
@@ -30,6 +32,9 @@ mod out;
 mod out;
 #[cfg(target_os = "linux")]
 #[path = "player/gst.rs"]
+mod out;
+#[cfg(target_os = "android")]
+#[path = "player/android.rs"]
 mod out;
 #[cfg(not(target_os = "macos"))]
 mod es;
@@ -139,7 +144,10 @@ pub fn register(components: &Components) {
 
 impl SbufPlayer {
     fn new(context: ComponentContext) -> Self {
+        #[cfg(not(target_os = "android"))]
         let (out, host) = out::Output::new();
+        #[cfg(target_os = "android")]
+        let (out, host) = out::Output::new(&context);
         let av = Arc::new(Av {
             out,
             timeline: Mutex::default(),
@@ -1025,6 +1033,11 @@ impl NativeComponent for SbufPlayer {
         self.host.widget()
     }
 
+    #[cfg(target_os = "android")]
+    fn view(&self) -> &nsh::jni::objects::GlobalRef {
+        self.host.view()
+    }
+
     #[cfg(windows)]
     fn composed(&self) -> bool {
         true
@@ -1043,7 +1056,32 @@ impl NativeComponent for SbufPlayer {
         self.host.placed(at.as_ref());
     }
 
+    #[cfg(target_os = "android")]
+    fn set_prop(&mut self, env: &mut nsh::jni::JNIEnv<'_>, name: &str, value: Option<&JsonValue>) {
+        if matches!(name, "paused" | "channel") {
+            self.host.playing(env, name == "channel" || value.and_then(JsonValue::as_bool) != Some(true));
+        }
+        self.set(name, value);
+    }
+
+    #[cfg(not(target_os = "android"))]
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
+        self.set(name, value);
+    }
+
+    #[cfg(target_os = "android")]
+    fn command(&mut self, _: &mut nsh::jni::JNIEnv<'_>, name: &str, _args: &JsonValue) {
+        self.order(name);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn command(&mut self, name: &str, _args: &JsonValue) {
+        self.order(name);
+    }
+}
+
+impl SbufPlayer {
+    fn set(&mut self, name: &str, value: Option<&JsonValue>) {
         if name == "rewind" {
             match vod::Request::parse(value) {
                 Some(request) => vod::start(&self.av, &self.context, request),
@@ -1073,7 +1111,7 @@ impl NativeComponent for SbufPlayer {
         }
     }
 
-    fn command(&mut self, name: &str, _args: &JsonValue) {
+    fn order(&self, name: &str) {
         if name == "reload" {
             self.load();
         }

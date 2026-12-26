@@ -48,13 +48,18 @@ windows = { version = "0.62.2", features = [
     "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_WinRT_Direct3D11", "Win32_UI_Shell",
 ] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+nsh-platform-android = { version = "0.11.0", default-features = false }
+ndk = { version = "0.9.0", default-features = false, features = ["api-level-26", "media"] }
+rustix = { version = "1.1.7", default-features = false, features = ["std", "time"] }
+
 # The sound's level, for the volume test.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62.2", features = ["Win32_Media_Audio_Endpoints", "Win32_System_Com"] }
 
 [workspace.lints.rust]
-# Only the files that talk to the system may allow it: `av.rs` and `wmf.rs`
-# in `src/player/`, and `pin.rs`.
+# Only the files that talk to the system may allow it: `av.rs`, `wmf.rs`
+# and `android.rs` in `src/player/`, and `pin.rs`.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "warn"
 unused_qualifications = "warn"

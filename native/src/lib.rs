@@ -1,5 +1,9 @@
 //! Secousse on NSH: Twitch live streams in a native window, without a web view.
 
+#![cfg_attr(target_os = "android", allow(dead_code, reason = "a phone has no windows, no grid and no side column"))]
+
+#[cfg(target_os = "android")]
+mod android;
 mod browse;
 mod chat;
 mod controls;
@@ -14,6 +18,8 @@ mod mp4;
 mod navbar;
 #[cfg(windows)]
 mod pin;
+#[cfg(target_os = "android")]
+mod phone;
 mod player;
 mod popout;
 mod seekbar;
@@ -26,15 +32,14 @@ mod twitch;
 mod update;
 mod widgets;
 
-use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
-use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
 
 use crate::state::Ctx;
-use crate::style::{BASE, FG, c};
 
 #[native_module("secousse-nsh/native")]
 fn ui_set(registry: &mut Registry) {
+    #[cfg(target_os = "android")]
+    android::start();
     // Here, as a packaged app's runner sets its own logger right after this.
     logging::init();
     registry.register::<App>();
@@ -62,8 +67,31 @@ pub fn components(components: &nsh_platform_linux::Components) {
     player::register(components);
 }
 
+#[cfg(target_os = "android")]
+#[native_components(android)]
+pub fn components(components: &nsh::Components) {
+    android::start();
+    logging::init();
+    player::register(components);
+}
+
+#[cfg(target_os = "android")]
 #[component]
 pub fn App() -> impl IntoElement {
+    let ctx = Ctx::new();
+    i18n::set(ctx.prefs.with_untracked(|p| i18n::Lang::from_code(&p.language)));
+    ctx.start();
+    phone::root(ctx)
+}
+
+#[cfg(not(target_os = "android"))]
+#[component]
+pub fn App() -> impl IntoElement {
+    use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
+    use nsh_core::element::desktop::window as app_window;
+
+    use crate::style::{BASE, FG, c};
+
     let ctx = Ctx::new();
     i18n::set(ctx.prefs.with_untracked(|p| i18n::Lang::from_code(&p.language)));
     ctx.start();

@@ -102,7 +102,7 @@ impl TwitchClient {
         info!("TwitchClient using device_id: {device_id}");
 
         // Only a broken TLS setup fails here: the default client then still works.
-        let client = reqwest::Client::builder().user_agent(CHROME_UA).tcp_nodelay(true).build().unwrap_or_default();
+        let client = crate::http().user_agent(CHROME_UA).tcp_nodelay(true).build().unwrap_or_default();
 
         Self { client, access_token, device_id }
     }

@@ -10,13 +10,28 @@ use crate::widgets::{Actions, avatar, channel_actions, play_hint, play_or_add, t
 
 /// Cards get narrower down to this, then a column goes: 4 columns at the
 /// default window size, as the Tauri app's breakpoints give.
-const MIN_CARD_W: f32 = 180.0;
+const MIN_CARD_W: f32 = if cfg!(target_os = "android") { 260.0 } else { 180.0 };
 const GAP: f32 = 16.0;
+const PADDING: f32 = if cfg!(target_os = "android") { 16.0 } else { 24.0 };
 const MAX_COLUMNS: f32 = 4.0;
 /// The width Twitch sends thumbnails at (`previewImageURL(width: 440)`).
 const THUMB_W: f32 = 440.0;
 
 pub fn browse(ctx: Ctx) -> Scroll {
+    let empty = move || {
+        view().flex_row().items_center().gap(px(4.0)).child(tl("browse.empty", 14.0, MUTED)).child(retry(ctx))
+    };
+    page(ctx, ctx.top, ctx.top_loading, move || if ctx.me.with(Option::is_some) { "browse.liveChannels" } else { "browse.topLive" }, empty)
+}
+
+/// The followed channels that are live, as cards.
+#[cfg(target_os = "android")]
+pub fn following(ctx: Ctx) -> Scroll {
+    let empty = move || view().child(dynamic(move || tl(if ctx.me.with(Option::is_some) { "sidebar.noLiveFollowed" } else { "sidebar.loginForFollowed" }, 14.0, MUTED)));
+    page(ctx, ctx.followed, ctx.followed_loading, || "nav.following", empty)
+}
+
+fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: Signal<bool>, title: impl Fn() -> &'static str + 'static, empty: impl Fn() -> View + 'static) -> Scroll {
     // The width the cards are laid out for: it waits for the end of a
     // sidebar slide, as laying them out 60 times a second made the
     // thumbnails flicker. Meanwhile the grid is scaled to fit.
@@ -36,31 +51,24 @@ pub fn browse(ctx: Ctx) -> Scroll {
         ((w - GAP * (cols - 1.0)) / cols).floor().max(MIN_CARD_W)
     });
     let body = dynamic(move || {
-        if ctx.top_loading.get() {
+        if loading.get() {
             return view().h(px(256.0)).items_center().justify_center().child(tl("browse.loading", 14.0, MUTED));
         }
-        let list = ctx.top.get();
+        let list = channels.get();
         if list.is_empty() {
-            return view()
-                .h(px(256.0))
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(4.0))
-                .child(tl("browse.empty", 14.0, MUTED))
-                .child(retry(ctx));
+            return view().h(px(256.0)).items_center().justify_center().child(empty());
         }
         view().flex_row().flex_wrap().gap(px(GAP)).children(list.iter().map(move |s| card(ctx, s, card_w)).collect::<Vec<_>>())
     });
     scroll().flex_1().bg(c(BASE)).child(
         view()
-            .p(px(24.0))
+            .p(px(PADDING))
             .child(
-                text(move || t(if ctx.me.with(Option::is_some) { "browse.liveChannels" } else { "browse.topLive" }))
+                text(move || t(title()))
                     .text_size(px(24.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(FG))
-                    .mb(px(24.0)),
+                    .mb(px(PADDING)),
             )
             .child(
                 view()
@@ -167,14 +175,15 @@ fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .child(button)
-        .child(
+        // No pointer on a phone, and no second stream.
+        .child((!cfg!(target_os = "android")).then(|| {
             view()
                 .absolute()
                 .top(px(8.0))
                 .right(px(8.0))
                 .opacity(move || if hovered.get() { 1.0_f32 } else { 0.0 })
-                .child(channel_actions(ctx, ch.login.clone(), Actions::Card)),
-        )
+                .child(channel_actions(ctx, ch.login.clone(), Actions::Card))
+        }))
 }
 
 fn retry(ctx: Ctx) -> Text {

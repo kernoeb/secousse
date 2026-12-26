@@ -106,7 +106,7 @@ fn tab(ctx: Ctx, which: Tab, name: &'static str) -> View {
         )
 }
 
-fn search(ctx: Ctx) -> View {
+pub fn search(ctx: Ctx) -> View {
     let query = signal(String::new());
     let results = signal(Vec::<Channel>::new());
     let shown = signal(false);
@@ -336,6 +336,10 @@ fn result_row(ctx: Ctx, r: &Channel, done: impl Fn() + Copy + 'static) -> View {
                 .child(label(r.display_name.clone(), 14.0, FG).font_weight(FontWeight::SEMIBOLD).truncate())
                 .child(sub),
         );
+    // No second stream on a phone.
+    if cfg!(target_os = "android") {
+        return row.pr(px(12.0));
+    }
     view().child(row).child(
         view()
             .absolute()
@@ -348,12 +352,16 @@ fn result_row(ctx: Ctx, r: &Channel, done: impl Fn() + Copy + 'static) -> View {
 }
 
 fn right(ctx: Ctx) -> View {
+    view().flex_row().items_center().gap(px(12.0)).child(language_menu(ctx)).child(account(ctx))
+}
+
+/// The login or logout button, and who is logged in.
+pub fn account(ctx: Ctx) -> View {
     let me = ctx.me;
     view()
         .flex_row()
         .items_center()
         .gap(px(12.0))
-        .child(language_menu(ctx))
         .child(dynamic(move || {
             if me.with(Option::is_some) {
                 view()
