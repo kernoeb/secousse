@@ -6,7 +6,7 @@ name: Native release
 on:
   push:
     tags: ["native-v*"]
-    branches: [feat/native-nsh]
+    branches: [main]
     paths:
       - .github/workflows/native-release.yml
       - native/tools/release-files.sh
@@ -21,7 +21,7 @@ concurrency:
 
 env:
   # The Tauri version that Macs need before the native app.
-  LAST_TAURI: ${{ github.ref_type == 'tag' && 'v0.4.5' || 'v0.4.4' }}
+  LAST_TAURI: v0.4.5
 
 defaults:
   run:
@@ -168,7 +168,6 @@ jobs:
       - uses: native-shell/setup-nsh@v1
         with:
           version: 0.11.0
-      - run: bun install --frozen-lockfile
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
       - uses: actions/download-artifact@v8
         with:
@@ -194,7 +193,7 @@ jobs:
           else
             nsh keygen "$keys/native" > /dev/null
             jq --arg k "$(cat "$keys/native.pub")" '.updater.publicKey = $k' native/nsh.json > new.json && mv new.json native/nsh.json
-            bun run tauri signer generate --ci -p test -w "$keys/tauri.key" > /dev/null
+            bunx @tauri-apps/cli@2.12.4 signer generate --ci -p test -w "$keys/tauri.key" > /dev/null
             TAURI_SIGNING_PRIVATE_KEY=$(cat "$keys/tauri.key"); export TAURI_SIGNING_PRIVATE_KEY
             export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test
             TAURI_PUBLIC_KEY=$(cat "$keys/tauri.key.pub"); export TAURI_PUBLIC_KEY

@@ -1,76 +1,95 @@
-# Secousse
+<p align="center">
+  <img src="native/assets/icon-macos.png" width="128" height="128" alt="Secousse icon">
+</p>
 
-An open-source alternative Twitch desktop client, built with Tauri 2, React, TypeScript, and Rust.
+<h1 align="center">Secousse</h1>
 
-*Secousse* is French for "twitch" (as in a sudden movement).
+<p align="center">A native Twitch client for macOS, Windows and Linux.</p>
 
-![Secousse Screenshot](screenshot.png)
+<p align="center">
+  <a href="https://github.com/kernoeb/secousse/releases/latest"><img src="https://img.shields.io/github/v/release/kernoeb/secousse" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platform: macOS, Windows and Linux">
+  <img src="https://img.shields.io/badge/built%20with-Rust-orange?logo=rust" alt="Built with Rust">
+  <img src="https://img.shields.io/badge/built%20with-NSH-6f42c1" alt="Built with NSH">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshot.jpg" alt="Secousse playing a live: the followed channels on the left, the video in the middle and the chat on the right" width="900">
+</p>
+
+*Secousse* is French for "twitch", as in a sudden movement. It plays lives with your system's own video player, with no web browser inside.
 
 ## Features
 
-- **Live Stream Playback** - HLS video streaming with quality selection and low-latency mode (~3-4s behind live, parity with Twitch web)
-- **Multi-stream Grid** - Watch up to 4 streams at once in a split-screen layout; audio routes to the focused tile
-- **Pop-out Windows** - Detach any stream into an independent window with optional always-on-top
-- **Chat** - Real-time chat with emote support (Twitch, 7TV, BTTV, FFZ)
-- **Authentication** - OAuth login to access your followed channels and send chat messages
-- **Follow/Unfollow** - Manage your followed channels directly from the app
-- **Browse** - Discover top live streams
-- **Search** - Find channels quickly
+- **Close to live**: about 1 second behind, with the quality adapted to your connection or picked by you
+- **Rewind**: go back in a live when the channel keeps its past broadcasts
+- **Grid**: up to 4 streams at once, with the sound of the one you select
+- **Pop-out windows**: a stream in its own window, with its chat
+- **Chat**: emotes from Twitch, 7TV, BTTV and FFZ, badges and replies
+- **Your channels**: log in to see who is live among the channels you follow, and to write in the chat
+- **English, French and Spanish**
 
-## Tech Stack
+<p align="center">
+  <img src="docs/screenshot-grid.jpg" alt="Secousse playing four lives in a grid, with the chat of the selected one" width="900">
+</p>
 
-- **Frontend**: React 19, TypeScript, Tailwind CSS v4, Vite
-- **Backend**: Rust with Tauri 2
-- **Video**: HLS.js with a custom Tauri loader for CORS bypass, progressive chunked-transfer playback, and Twitch's proprietary `EXT-X-TWITCH-PREFETCH` low-latency tag
-- **Chat**: IRC WebSocket connection
-- **APIs**: Twitch GQL (public data) + Helix API (authenticated operations)
+## Performance
 
-## Development
+| What | Result |
+|---|---|
+| Behind the live, 1 stream | 0.8 to 1.1 s |
+| Memory, 1 stream | about 130 MB, stable over 2 hours |
+| Processor, 1 stream | about 1 to 2 % |
+| Processor, 4 streams | about 8 % |
 
-### Prerequisites
+Memory and processor were measured on a Windows 11 PC with an Intel UHD 630, where the graphics card decodes the video. These are single runs, not a lab benchmark.
 
-- [Node.js](https://nodejs.org/) or [Bun](https://bun.sh/)
-- [Rust](https://rustup.rs/)
-- [Tauri CLI](https://tauri.app/start/prerequisites/)
+## Install
 
-### Setup
+Download the latest version from [Releases](https://github.com/kernoeb/secousse/releases/latest).
 
-```bash
-# Install dependencies
-bun install
+| System | File | Needs |
+|---|---|---|
+| macOS | `.dmg` | Apple silicon, macOS 14 or later |
+| Windows | `-setup.exe` | Windows 10 or 11, 64-bit |
+| Linux | `.deb` | Ubuntu 24.04 or later, or another system with GTK 4.14 and GStreamer 1.24 |
 
-# Run in development mode
-bun run tauri dev
+**macOS:** the app is not notarised by Apple, so macOS blocks a downloaded copy. Move it to Applications, then run this once:
 
-# Build for production
-bun run tauri build
+```sh
+xattr -dr com.apple.quarantine /Applications/Secousse.app
 ```
 
-## Project Structure
+**Windows:** the installer is not signed. If SmartScreen appears, click More info, then Run anyway.
 
+**Linux:** install it with `sudo apt install ./<file>.deb`, which also installs what it needs.
+
+The app updates itself on macOS and Windows. On Linux, install the new `.deb` to update it.
+
+### Coming from version 0.4
+
+Secousse was built with Tauri up to 0.4.5. On Windows (`-setup.exe`) and on Apple silicon Macs with macOS 14 or later, that version updates itself to this one and keeps your login.
+
+On an Intel Mac, an older macOS or another Linux, [version 0.4.5](https://github.com/kernoeb/secousse/releases/tag/v0.4.5) is the last one. Its code is at the tag [`v0.4.5`](https://github.com/kernoeb/secousse/tree/v0.4.5).
+
+## Build from source
+
+You need [Rust](https://rustup.rs/). On Linux, first install the packages listed in [`native/README.md`](native/README.md).
+
+```sh
+cd native
+cargo run --release
 ```
-secousse/
-├── src/                    # React frontend
-│   ├── App.tsx            # Main application component (state orchestrator)
-│   ├── PopoutApp.tsx      # Minimal shell for pop-out stream windows
-│   ├── components/        # Navbar, Sidebar, VideoPlayer, StreamGrid, Chat, StreamInfo, BrowseGrid, ChannelActionButtons
-│   ├── hooks/             # useAuth, useChat, useEmotes, useSearch, useTopStreams, useUserInfo
-│   ├── lib/               # utils (persistence, formatters), spamSim (dev tool)
-│   ├── TauriHlsLoader.ts  # Custom HLS loader for Tauri
-│   └── types.ts           # TypeScript type definitions
-├── src-tauri/             # Rust backend
-│   └── src/
-│       ├── lib.rs         # Tauri commands, OAuth callback server, app setup
-│       ├── twitch.rs      # Twitch API client (GQL + Helix)
-│       ├── chat.rs        # IRC WebSocket chat handler
-│       └── emotes.rs      # 7TV/BTTV/FFZ emote fetching
-└── package.json
-```
 
-## Acknowledgments
+[`native/README.md`](native/README.md) also explains the tests, the logs and the releases.
 
-This project is inspired by [Xtra](https://github.com/crackededed/Xtra), an excellent open-source Twitch client for Android. Thank you to the Xtra team for their work!
+## Thanks
 
-## License
+Secousse is inspired by [Xtra](https://github.com/crackededed/Xtra), an excellent open-source Twitch client for Android.
 
-MIT
+## Licence
+
+Secousse is under the [MIT licence](LICENSE).
+
+It is an unofficial project, not made, endorsed or supported by Twitch. Twitch is a trademark of its owner.

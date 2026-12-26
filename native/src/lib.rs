@@ -3,6 +3,7 @@
 mod browse;
 mod chat;
 mod controls;
+mod demo;
 mod demux;
 mod grid;
 mod i18n;

@@ -451,6 +451,15 @@ impl Hub {
             return;
         }
         let Some(tx) = EVENTS.get().cloned() else { return };
+        if let Some(demo) = crate::demo::get() {
+            for m in demo.chat.iter().filter(|m| m.channel == ch) {
+                let _ = tx.send(ChatEvent::Message(m.clone()));
+            }
+            self.connected.update(|m| {
+                m.insert(ch, true);
+            });
+            return;
+        }
         let asked = subs.clone();
         // Another view's live connection takes one more subscriber: no
         // "connecting" flash there.
