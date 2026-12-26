@@ -164,36 +164,54 @@ impl Dock {
     }
 
     /// Over the small player: a tap or a drag up opens it, a drag to a side
-    /// or the cross closes it.
+    /// or the cross closes it. Each drag keeps to its line: the first points
+    /// say which one it is.
     fn cover(self) -> View {
-        let scale = corner().scale.max(0.1);
-        let close = move || self.ctx.select(None);
         view()
             .absolute()
             .inset(px(0.0))
-            .test_id("mini-player")
-            .pan_values(Some(&self.slide), Some(&self.drag))
+            .claim_touches(TouchClaim::on_pan(PanActivation::default().active_offset_x(px(12.0)).fail_offset_y(px(12.0))))
+            .pan_values(Some(&self.slide), None)
             .on_pan_start(move |_: &PanEvent| {
                 self.start();
             })
             .on_pan_end(move |e: &PanEvent| {
-                let (x, y) = (e.translation.x.0, e.translation.y.0);
-                if !e.cancelled && x.abs() > y.abs() && (x.abs() > CLOSE || e.velocity_x.abs() > 800.0) {
-                    let away = self.slide.timing(window().width.0.copysign(x), 160.0, Easing::EaseOut);
-                    self.owner.run(|| {
-                        spawn(async move {
-                            let _ = away.await;
-                            // A stream opened meanwhile stays.
-                            if self.ctx.mini.get_untracked() {
-                                close();
-                            }
-                            self.slide.set(0.0);
-                        });
-                    });
+                let x = e.translation.x.0;
+                if e.cancelled || (x.abs() <= CLOSE && e.velocity_x.abs() <= 800.0) {
+                    drop(self.slide.spring(0.0, Spring::new(320.0).damping_ratio(0.9)));
+                    self.settle(None);
                     return;
                 }
-                drop(self.slide.spring(0.0, Spring::new(320.0).damping_ratio(0.9)));
-                if y < 0.0 { self.drop(corner().down + y * 2.0, e.velocity_y) } else { self.settle(None) }
+                let away = self.slide.timing(window().width.0.copysign(x), 160.0, Easing::EaseOut);
+                self.owner.run(|| {
+                    spawn(async move {
+                        let _ = away.await;
+                        // A stream opened meanwhile stays.
+                        if self.ctx.mini.get_untracked() {
+                            self.ctx.select(None);
+                        }
+                        self.slide.set(0.0);
+                    });
+                });
+            })
+            .child(self.lift())
+    }
+
+    /// The part of `cover` that goes up, with what can be tapped.
+    fn lift(self) -> View {
+        let scale = corner().scale.max(0.1);
+        view()
+            .absolute()
+            .inset(px(0.0))
+            .test_id("mini-player")
+            .claim_touches(TouchClaim::on_pan(PanActivation::default().active_offset_y(px(12.0)).fail_offset_x(px(12.0)).direction(PanDirection::Up)))
+            .pan_values(None, Some(&self.drag))
+            .on_pan_start(move |_: &PanEvent| {
+                self.start();
+            })
+            .on_pan_end(move |e: &PanEvent| {
+                let y = e.translation.y.0;
+                if y < 0.0 && !e.cancelled { self.drop(corner().down + y * 2.0, e.velocity_y) } else { self.settle(None) }
             })
             .on_press(move || self.ctx.mini.set(false))
             .child(
@@ -205,7 +223,7 @@ impl Dock {
                     .items_center()
                     .justify_center()
                     .test_id("mini-close")
-                    .on_press(close)
+                    .on_press(move || self.ctx.select(None))
                     .child(view().size(px(26.0 / scale)).rounded(px(13.0 / scale)).items_center().justify_center().bg(ca(0, 0.7)).child(lucide(Lucide::X, 16.0 / scale, WHITE))),
             )
     }
