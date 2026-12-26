@@ -1,0 +1,78 @@
+[package]
+name = "secousse-nsh"
+version = "0.0.1"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Secousse, a Twitch client, as a native NSH app"
+
+[workspace]
+members = [".", "core"]
+
+[dependencies]
+secousse-core = { path = "core" }
+nsh-core = "0.11.0"
+base64 = "0.23.1"
+nsh-icon = "0.2.5"
+nsh-icon-lucide = "0.2.5"
+serde = { version = "1.0.230", features = ["derive"] }
+env_logger = "0.11.13"
+log = "0.4.35"
+jiff = "1.1.1"
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["sync"] }
+ureq = { version = "3.5.2", features = ["json"] }
+urlencoding = "2.1.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.11.0", default-features = false, features = ["svg", "updater"] }
+dispatch2 = "0.3.1"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAudioProcessingSettings", "AVQueuedSampleBufferRendering", "AVSampleBufferAudioRenderer", "AVSampleBufferDisplayLayer", "AVSampleBufferRenderSynchronizer", "AVSampleBufferVideoRenderer", "objc2-core-media", "objc2-quartz-core"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "objc2-core-audio-types"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
+gst = { package = "gstreamer", version = "0.25.4", features = ["v1_24"] }
+gst-app = { package = "gstreamer-app", version = "0.25.2", features = ["v1_24"] }
+# Linked in: many distributions do not ship it.
+gst-plugin-gtk4 = { version = "0.15.2", features = ["dmabuf", "waylandegl", "x11egl"] }
+
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
+# The version of nsh-platform-windows: they share types.
+windows = { version = "0.62.2", features = [
+    "Foundation_Collections", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Devices", "Media_MediaProperties", "Media_Playback", "Security_Cryptography", "Storage_Streams",
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+    "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_WinRT_Direct3D11", "Win32_UI_Shell",
+] }
+
+# The sound's level, for the volume test.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62.2", features = ["Win32_Media_Audio_Endpoints", "Win32_System_Com"] }
+
+[workspace.lints.rust]
+# Only the files that talk to the system may allow it: `av.rs` and `wmf.rs`
+# in `src/player/`, and `pin.rs`.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# `core` serves this app only, not the public.
+missing_errors_doc = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[lints]
+workspace = true

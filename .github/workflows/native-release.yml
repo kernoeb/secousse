@@ -1,0 +1,226 @@
+name: Native release
+
+# A `native-v1.2.3` tag builds the native app as version 1.2.3 and puts it in a
+# draft release, with the update files of both apps. Not a `v` tag: that one
+# releases the Tauri app. A push to the branch only tries it, with throwaway keys.
+on:
+  push:
+    tags: ["native-v*"]
+    branches: [feat/native-nsh]
+    paths:
+      - .github/workflows/native-release.yml
+      - native/tools/release-files.sh
+      - native/tools/migrate.nsi
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  # The Tauri version that Macs need before the native app.
+  LAST_TAURI: ${{ github.ref_type == 'tag' && 'v0.4.5' || 'v0.4.4' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'native-v9.0.0' }}
+        run: |
+          version=${TAG#native-v}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not native-v1.2.3"; exit 1; }
+          # Neither app installs a version that is not above its own.
+          last=${LAST_TAURI#v}
+          if [ "$version" = "$last" ] || [ "$(printf '%s\n' "$last" "$version" | sort -V | tail -1)" != "$version" ]; then
+            echo "::error::$version is not above the Tauri app's $last"; exit 1
+          fi
+          draft=$(gh release view "$LAST_TAURI" -R ${{ github.repository }} --json isDraft -q .isDraft)
+          [ "$draft" = false ] || { echo "::error::$LAST_TAURI is not published"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: version
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - run: |
+          cd native
+          jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
+          nsh package --target macos --arch arm64 --sign - -o ../out
+      - run: |
+          codesign --verify --deep --strict out/Secousse.app
+          [ "$(plutil -extract CFBundleShortVersionString raw out/Secousse.app/Contents/Info.plist)" = "$VERSION" ]
+          mkdir dmg files
+          ditto out/Secousse.app dmg/Secousse.app
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Secousse -srcfolder dmg -format UDZO "files/Secousse-$VERSION-macos-arm64.dmg"
+          cp "out/Secousse-$VERSION-macos-aarch64.tar.gz" files/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: files
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - run: |
+          cd native
+          jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
+          nsh package --target windows -o ../out
+      - run: |
+          ls -l out
+          mkdir files
+          cp "out/Secousse-$VERSION-windows-x86_64.zip" files/
+          cp out/*-setup.exe "files/Secousse-$VERSION-windows-x64-setup.exe"
+      - name: The update of the Tauri app
+        shell: pwsh
+        run: |
+          $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Select-Object -Last 2 }
+          & $nsis /V2 "/DSETUP=$PWD\files\Secousse-$env:VERSION-windows-x64-setup.exe" "/DOUT=$PWD\files\Secousse-from-tauri.exe" native\tools\migrate.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: files
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - run: |
+          mkdir files
+          cd native
+          jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
+          nsh package --target linux --format deb -o ../out
+          tools/linux-deb.sh ../out/secousse_*.deb
+          cp ../out/secousse_*.deb ../files/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: files
+          if-no-files-found: error
+          retention-days: 7
+
+  files:
+    needs: [version, macos, windows, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3"
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - run: bun install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: files
+          merge-multiple: true
+      - name: Update files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          NATIVE_SECRET: ${{ github.ref_type == 'tag' && secrets.NATIVE_UPDATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || 'test' }}
+        run: |
+          keys=$(mktemp -d)
+          trap 'rm -r "$keys"' EXIT
+          export NATIVE_KEY=$keys/native.secret
+          jq --arg v "$VERSION" '.version = $v' native/nsh.json > new.json && mv new.json native/nsh.json
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ -n "$NATIVE_SECRET" ] || { echo "::error::the secret NATIVE_UPDATE_KEY is missing"; exit 1; }
+            (umask 077; printf '%s\n' "$NATIVE_SECRET" > "$NATIVE_KEY")
+          else
+            nsh keygen "$keys/native" > /dev/null
+            jq --arg k "$(cat "$keys/native.pub")" '.updater.publicKey = $k' native/nsh.json > new.json && mv new.json native/nsh.json
+            bun run tauri signer generate --ci -p test -w "$keys/tauri.key" > /dev/null
+            TAURI_SIGNING_PRIVATE_KEY=$(cat "$keys/tauri.key"); export TAURI_SIGNING_PRIVATE_KEY
+            TAURI_PUBLIC_KEY=$(cat "$keys/tauri.key.pub"); export TAURI_PUBLIC_KEY
+          fi
+          native/tools/release-files.sh files "native-v$VERSION" "$LAST_TAURI"
+          ls -l files
+          for f in files/*.json; do echo "$f"; jq -c '.version, (.platforms // {} | map_values(.url))' "$f"; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: files
+          if-no-files-found: error
+          retention-days: 7
+
+  # A draft: nobody gets it before it is published by hand.
+  draft:
+    if: github.ref_type == 'tag'
+    needs: files
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: files
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" files/* -R ${{ github.repository }} --draft --verify-tag \
+            --title "Secousse ${GITHUB_REF_NAME#native-}" --notes "See the assets to download and install this version."

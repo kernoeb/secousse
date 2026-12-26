@@ -1,0 +1,22 @@
+{
+  "name": "Secousse",
+  "id": "com.kernoeb.secousse",
+  "version": "0.0.1",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "appearance": "dark",
+  "icon": {
+    "macos": "assets/icon-macos.png",
+    "linux": "assets/icon.png",
+    "windows": "assets/icon.png"
+  },
+  "singleInstance": true,
+  "updater": {
+    "url": "https://github.com/kernoeb/secousse/releases/latest/download/native.json",
+    "publicKey": "byLNrA5+WEkIw2C2/KYHBUu/eGx3iFkXxJ3CVKBh/nw="
+  },
+  "application": {
+    "quitMode": "lastWindowClosed"
+  }
+}

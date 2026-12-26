@@ -1,0 +1,560 @@
+name: Native app
+
+# Tests `native/` on Windows and Linux, and builds the downloads.
+# Releases nothing.
+on:
+  push:
+    branches: [feat/native-nsh]
+    paths: ["native/**", ".github/workflows/native-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The system's player alone: minutes, not half an hour. The x64 machine has
+  # a virtual sound card, the other none.
+  player:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-11-arm, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # v1.0.5
+        if: matrix.runner == 'windows-latest'
+      - run: cargo test -p secousse-core --lib -- --ignored keeps_the_login
+      - run: cargo test --lib -- --ignored --nocapture plays_at_the_rate_asked
+      - run: cargo test --lib -- --ignored --nocapture applies_the_volume
+        if: matrix.runner == 'windows-latest'
+
+  # The whole app. Slow, so only when the commit asks for it.
+  windows:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[app]') }}
+    # Windows 11, as our users have.
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - name: System
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion
+          Get-CimInstance Win32_SoundDevice | Select-Object Name, Status
+          Test-Path C:\Windows\System32\mfplat.dll
+          Test-Path C:\Windows\System32\Windows.Media.Playback.MediaPlayer.dll
+      - name: Unit tests
+        run: cargo test --lib
+      - name: Play lives
+        env:
+          SECOUSSE_MUTE: 1
+          SECOUSSE_KEEP_CONTROLS: 1
+          SECOUSSE_DATA_DIR: ${{ runner.temp }}\secousse
+          RUST_LOG: warn,secousse_nsh=debug,secousse_core=info
+        run: |
+          mkdir -p shots "$(cygpath -u "$SECOUSSE_DATA_DIR")"
+          nsh test --target windows --headless live.test.tsx
+          # Its own folder: the grid is saved between runs.
+          SECOUSSE_DATA_DIR='${{ runner.temp }}\secousse-grid' nsh test --target windows --headless windows.test.tsx
+      - name: Player's numbers
+        if: ${{ !cancelled() }}
+        run: |
+          log="$(cygpath -u '${{ runner.temp }}')/secousse/logs/secousse.log"
+          grep -v 'stats {\|vod {\|Chat\|chat:\|device_id' "$log" | cut -c1-200 | tail -40 || true
+          grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%4==0' || true
+          grid="$(cygpath -u '${{ runner.temp }}')/secousse-grid/logs/secousse.log"
+          grep 'player\|WARN\|ERROR' "$grid" | grep -v 'stats {' | cut -c1-200 | tail -40 || true
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-app
+          path: |
+            native/shots
+            ${{ runner.temp }}/secousse*/logs
+          if-no-files-found: ignore
+
+  # What a user would install, for x64 PCs. Kept with the run, never released.
+  package:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[migrate]') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - run: nsh package --target windows
+      - uses: actions/upload-artifact@v7
+        with:
+          path: native/.nsh/out/*-setup.exe
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Take over the Tauri app's taskbar pin
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.4.4 -R ${{ github.repository }} -p '*_x64-setup.exe' -O "$env:RUNNER_TEMP\tauri.exe"
+          Start-Process "$env:RUNNER_TEMP\tauri.exe" -ArgumentList '/S' -Wait
+          $old = "$env:LOCALAPPDATA\Secousse\Secousse.exe"
+          if (-not (Test-Path $old)) { throw 'no Tauri app' }
+          # What Windows does to pin an app: a copy of its Start menu shortcut.
+          $menu = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Secousse.lnk' | Select-Object -First 1
+          $pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+          New-Item -Force -ItemType Directory $pins | Out-Null
+          Copy-Item $menu.FullName "$pins\Secousse.lnk"
+          function Pin { (New-Object -ComObject WScript.Shell).CreateShortcut("$pins\Secousse.lnk") }
+          function AppId { (New-Object -ComObject Shell.Application).NameSpace($pins).ParseName('Secousse.lnk').ExtendedProperty('System.AppUserModel.ID') }
+          "before: $((Pin).TargetPath), id $(AppId)"
+          if ((Pin).TargetPath -ne $old) { throw 'the pin does not open the Tauri app' }
+          $setup = Get-ChildItem '.nsh\out' -Filter '*-setup.exe' | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $new = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Secousse.exe' | Select-Object -First 1).FullName
+          $fix = Start-Process $new -ArgumentList '--fix-pin' -PassThru
+          if (-not $fix.WaitForExit(20000)) { throw '--fix-pin did not quit' }
+          "after: $((Pin).TargetPath), icon $((Pin).IconLocation), id $(AppId), exit $($fix.ExitCode)"
+          if ((Pin).TargetPath -ne $new) { throw 'the pin still opens the Tauri app' }
+          # The old app's uninstaller removes the pins that open it.
+          Start-Process "$env:LOCALAPPDATA\Secousse\uninstall.exe" -ArgumentList '/S' -Wait
+          Start-Sleep 5
+          if (Test-Path $old) { throw 'the Tauri app is still there' }
+          if (-not (Test-Path "$pins\Secousse.lnk") -or (Pin).TargetPath -ne $new) { throw 'the pin is gone' }
+          if (-not (Test-Path $new)) { throw 'the native app is gone' }
+          "Start menu left: $((Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Secousse.lnk').FullName)"
+          # Back to the old target: the next step starts the app normally.
+          $link = Pin; $link.TargetPath = $old; $link.Save()
+      - name: Size, install, start
+        shell: pwsh
+        run: |
+          $out = '.nsh\out'
+          Get-ChildItem $out -Recurse -File | ForEach-Object { '{0,8:N1} MB  {1}' -f ($_.Length/1MB), $_.FullName }
+          $setup = Get-ChildItem $out -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'no installer' }
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Secousse.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'not installed' }
+          $app = Start-Process $exe.FullName -PassThru
+          Start-Sleep 20
+          if ($app.HasExited) { throw "the app stopped: $($app.ExitCode)" }
+          $pin = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Secousse.lnk").TargetPath
+          if ($pin -ne $exe.FullName) { throw "a normal start left the pin on $pin" }
+          # The mouse on the close button: it must fill the window's corner.
+          Add-Type -ReferencedAssemblies System.Drawing.Common,System.Drawing.Primitives,System.Private.Windows.GdiPlus,System.Private.Windows.Core @'
+          using System; using System.Drawing; using System.Runtime.InteropServices;
+          public class Win {
+            public struct R { public int l, t, r, b; }
+            [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+            [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+            [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+            public static void Hover(IntPtr h) { GetWindowRect(h, out var r); SetCursorPos(r.r - 30, r.t + 24); mouse_event(1, 1, 1, 0, UIntPtr.Zero); }
+            public static void Shot(IntPtr h, string file) {
+              GetWindowRect(h, out var r);
+              using var b = new Bitmap(r.r - r.l, r.b - r.t);
+              using (var g = Graphics.FromImage(b)) { var dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
+              b.Save(file);
+            }
+          }
+          '@
+          $app.Refresh()
+          [Win]::Hover($app.MainWindowHandle)
+          Start-Sleep 1
+          [Win]::Shot($app.MainWindowHandle, "$PWD\package.png")
+          Stop-Process $app
+          # A build can lack what loads or decodes the web's images.
+          if (Select-String -Quiet 'image failed' "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log") { Write-Host '::error::images failed'; $failed = $true }
+          Get-Content "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log" | Select-String -NotMatch device_id | Select-Object -Last 20
+          if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: package-window
+          path: native/package.png
+          if-no-files-found: warn
+
+  # The Tauri app as users have it, except for where it looks for updates and
+  # the key it trusts: one made here and thrown away.
+  tauri-app:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[migrate]') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3"
+      - run: bun install --frozen-lockfile
+      - name: Build
+        run: |
+          mkdir out
+          bun run tauri signer generate --ci -p test -w out/test.key > /dev/null
+          jq -n --arg key "$(cat out/test.key.pub)" '{bundle: {createUpdaterArtifacts: false}, plugins: {updater: {
+            pubkey: $key, endpoints: ["http://localhost:8123/latest.json"], dangerousInsecureTransportProtocol: true}}}' > out/test.json
+          bun run tauri build --bundles nsis --config out/test.json
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe out/tauri-setup.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tauri-app
+          path: out
+          retention-days: 1
+
+  # The Tauri app updates itself to the native one.
+  migrate:
+    needs: [package, tauri-app]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3"
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: tauri-app
+          path: tauri
+      - uses: actions/download-artifact@v8
+        with:
+          name: Secousse-setup.exe
+          path: site
+          skip-decompress: true
+      - name: The update
+        run: |
+          Get-ChildItem site, tauri | Select-Object Name, Length
+          $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Select-Object -Last 2 }
+          & $nsis /V2 "/DSETUP=$PWD\site\Secousse-setup.exe" "/DOUT=$PWD\site\update.exe" native\tools\migrate.nsi
+          & $nsis /V2 "/DSETUP=$env:SystemRoot\System32\where.exe" "/DOUT=$PWD\broken.exe" native\tools\migrate.nsi
+          bun run tauri signer sign -f tauri\test.key -p test site\update.exe | Out-Null
+          @{ version = '9.0.0'; platforms = @{ 'windows-x86_64-nsis' = @{ url = 'http://localhost:8123/update.exe'; signature = (Get-Content -Raw site\update.exe.sig).Trim() } } } |
+            ConvertTo-Json -Depth 5 | Set-Content site\latest.json
+          Get-ChildItem site | Select-Object Name, Length
+      - name: Tauri to native
+        run: |
+          $old = "$env:LOCALAPPDATA\Secousse"
+          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+          $pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $list = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+          function Target($file) { if (Test-Path $file) { (New-Object -ComObject WScript.Shell).CreateShortcut($file).TargetPath } else { 'none' } }
+          function Check($what, $ok) { if ($ok) { "ok: $what" } else { Write-Host "::error::$what"; $script:bad = $true } }
+
+          Start-Process tauri\tauri-setup.exe -ArgumentList '/S' -Wait
+          New-Item -Force -ItemType Directory $pins | Out-Null
+          $link = Get-ChildItem $menu -Recurse -Filter 'Secousse.lnk' | Select-Object -First 1
+          Copy-Item $link.FullName "$pins\Secousse.lnk"
+          Copy-Item $link.FullName "$desktop\Secousse.lnk" -Force
+
+          # An update that cannot install leaves the Tauri app as it was.
+          $p = Start-Process .\broken.exe -ArgumentList '/P','/UPDATE' -Wait -PassThru
+          Check "a broken update says so ($($p.ExitCode))" ($p.ExitCode -eq 3)
+          Check 'a broken update leaves the Tauri app' ((Test-Path "$old\Secousse.exe") -and (Test-Path "$list\Secousse") -and (Target "$pins\Secousse.lnk") -eq "$old\Secousse.exe")
+
+          $server = Start-Process python -ArgumentList '-m','http.server','8123','--directory','site' -PassThru -WindowStyle Hidden
+          $app = Start-Process "$old\Secousse.exe" -PassThru
+          $logs = "$env:LOCALAPPDATA\com.kernoeb.secousse\logs"
+          foreach ($i in 1..90) { Start-Sleep 1; if (Select-String -Quiet 'Update downloaded' "$logs\*.log") { break } }
+          Get-Content "$logs\*.log" | Select-String 'useUpdater'
+          Check 'the Tauri app downloaded the update' (Select-String -Quiet 'Update downloaded' "$logs\*.log")
+          $app.Refresh(); $app.CloseMainWindow() | Out-Null
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while ((Test-Path $old) -and $clock.Elapsed.TotalSeconds -lt 120) { Start-Sleep -Milliseconds 500 }
+          "moved in $([int]$clock.Elapsed.TotalSeconds) s"
+          Start-Sleep 3
+
+          $new = (Get-ItemProperty "$list\com.kernoeb.secousse_is1").InstallLocation.TrimEnd('\') + '\Secousse.exe'
+          Check 'the native app is installed' (Test-Path $new)
+          Check 'the Tauri app is gone' (-not (Test-Path $old))
+          Check 'the Tauri app left the list of apps' (-not (Test-Path "$list\Secousse"))
+          Check 'no window came back' (-not (Get-Process Secousse -ErrorAction SilentlyContinue))
+          foreach ($l in "$pins\Secousse.lnk", "$desktop\Secousse.lnk", (Get-ChildItem $menu -Recurse -Filter 'Secousse.lnk').FullName) { Check "$l opens $(Target $l)" ((Target $l) -eq $new) }
+
+          # A login as the Tauri app keeps it. Twitch refuses this one.
+          $settings = "$env:APPDATA\com.kernoeb.secousse\settings.bin"
+          $s = Get-Content -Raw $settings | ConvertFrom-Json -AsHashtable
+          $id = $s.device_id
+          $s.access_token = 'not-a-real-login'
+          $s | ConvertTo-Json | Set-Content $settings
+          Start-Process "$pins\Secousse.lnk"
+          Start-Sleep 25
+          $app = Get-Process Secousse -ErrorAction SilentlyContinue
+          Check 'the pin starts the native app' ($app.Path -eq $new)
+          $log = "$env:APPDATA\com.kernoeb.secousse\logs\secousse.log"
+          Check 'the login moved' (Select-String -Quiet 'moved the Tauri login' $log)
+          $s = Get-Content -Raw $settings | ConvertFrom-Json -AsHashtable
+          Check 'the login left the plain file, the device id stayed' (-not $s.ContainsKey('access_token') -and $id -and $s.device_id -eq $id)
+          Get-Content $log | Select-String -NotMatch device_id | Select-Object -Last 12
+          $app | Stop-Process; $server | Stop-Process
+          if ($bad) { exit 1 }
+
+  # The same on an Apple Silicon Mac, where the update takes the app's place.
+  migrate-macos:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[migrate]') || contains(github.event.head_commit.message, '[migrate-macos]') }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # The last Tauri version: it installs its update after Cmd+Q too.
+      - uses: actions/checkout@v7
+        with:
+          ref: fix/mac-updates
+          path: tauri
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            tauri/src-tauri -> target
+            native
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3"
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - run: bun install --frozen-lockfile
+        working-directory: tauri
+      - name: The Tauri app
+        working-directory: tauri
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          mkdir ../site
+          bun run tauri signer generate --ci -p test -w test.key > /dev/null
+          jq -n --arg key "$(cat test.key.pub)" '{bundle: {createUpdaterArtifacts: false}, plugins: {updater: {
+            pubkey: $key, endpoints: ["http://localhost:8123/latest.json"], dangerousInsecureTransportProtocol: true}}}' > test.json
+          bun run tauri build --bundles app --config test.json
+          ditto src-tauri/target/release/bundle/macos/Secousse.app /Applications/Secousse.app
+      - name: The update
+        run: |
+          (cd native && nsh package --target macos --arch arm64 --sign - -o ../out)
+          cp out/Secousse-*-macos-aarch64.tar.gz site/update.tar.gz
+          (cd tauri && bun run tauri signer sign -f test.key -p test ../site/update.tar.gz > /dev/null)
+          jq -n --arg s "$(cat site/update.tar.gz.sig)" '{version: "9.0.0", platforms: {"darwin-aarch64": {url: "http://localhost:8123/update.tar.gz", signature: $s}}}' > site/macos-native.json
+          ls -l site
+      - name: Tauri to native
+        run: |
+          app=/Applications/Secousse.app; exe=$app/Contents/MacOS/Secousse
+          log=~/Library/Logs/com.kernoeb.secousse/Secousse.log
+          settings=~/Library/Application\ Support/com.kernoeb.secousse/settings.bin
+          bad=0; check() { if eval "$2"; then echo "ok: $1"; else echo "::error::$1"; bad=1; fi; }
+          version() { plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist; }
+          python3 -m http.server 8123 --directory site & server=$!
+          # The app looks once, as it starts.
+          curl -sf --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://localhost:8123/macos-native.json
+          echo "installed: $(version)"
+          open $app
+          for _ in $(seq 1 90); do grep -q 'Update downloaded' "$log" 2>/dev/null && break; sleep 1; done
+          grep '\[updater\]' "$log" || true
+          check 'the Tauri app downloaded the update' "grep -q 'Update downloaded' '$log'"
+          screencapture -x before.png || true
+          osascript -e 'tell application "System Events" to tell process "Secousse" to keystroke "q" using command down'
+          for _ in $(seq 1 60); do pgrep -x Secousse > /dev/null || break; sleep 1; done
+          check 'it quit' '! pgrep -x Secousse > /dev/null'
+          echo "installed: $(version)"
+          check 'the native app took its place' "cmp -s $exe out/Secousse.app/Contents/MacOS/Secousse"
+          check 'its signature is whole' "codesign --verify --deep --strict $app"
+          check 'no quarantine' "! xattr -r $app | grep -q quarantine"
+
+          # A login as the Tauri app keeps it. Twitch refuses this one.
+          id=$(jq -r .device_id "$settings")
+          jq '.access_token = "not-a-real-login"' "$settings" > s.json && cp s.json "$settings"
+          open $app
+          sleep 25
+          screencapture -x after.png || true
+          check 'the native app runs' 'pgrep -x Secousse > /dev/null'
+          check 'the login moved' "grep -q 'moved the Tauri login' '$log'"
+          check 'the login left the plain file, the device id stayed' "jq -e --arg id '$id' '(has(\"access_token\") | not) and .device_id == \$id' '$settings' > /dev/null"
+          grep -v device_id "$log" | tail -12
+          kill "$(pgrep -x Secousse)" $server || true
+          exit $bad
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: migrate-macos-screen
+          path: "*.png"
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The same for Apple Silicon Macs. Signed ad hoc: macOS warns at first open.
+  # Built on Intel: GitHub often has no Apple Silicon machine free.
+  package-macos:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[macos]') }}
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - run: nsh package --target macos --arch arm64 --sign - -o "$RUNNER_TEMP/out"
+      - name: Disk image
+        run: |
+          mkdir "$RUNNER_TEMP/dmg"
+          ditto "$RUNNER_TEMP/out/Secousse.app" "$RUNNER_TEMP/dmg/Secousse.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          hdiutil create -volname Secousse -srcfolder "$RUNNER_TEMP/dmg" -format UDZO "$RUNNER_TEMP/Secousse-macos-arm64.dmg"
+          ls -l "$RUNNER_TEMP"/*.dmg
+      - name: Check
+        run: |
+          hdiutil attach "$RUNNER_TEMP/Secousse-macos-arm64.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/mnt"
+          codesign --verify --deep --strict "$RUNNER_TEMP/mnt/Secousse.app"
+          lipo "$RUNNER_TEMP/mnt/Secousse.app/Contents/MacOS/Secousse" -verify_arch arm64
+          du -sh "$RUNNER_TEMP/mnt/Secousse.app"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/Secousse-macos-arm64.dmg
+          archive: false
+          if-no-files-found: error
+
+  # The same for Linux PCs, on the oldest Ubuntu with a recent enough GTK. The
+  # machine has no graphics card: the processor decodes and draws.
+  linux:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[linux]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - name: Build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            xvfb imagemagick dbus-x11 gnome-keyring
+      - run: cargo test --workspace --lib
+      - name: The login is kept
+        run: |
+          dbus-run-session -- bash -c '
+            printf x | gnome-keyring-daemon --unlock --components=secrets
+            cargo test -p secousse-core --lib -- --ignored keeps_the_login'
+      - name: Package
+        run: |
+          nsh package --target linux --format deb
+          tools/linux-deb.sh .nsh/out/secousse_*.deb
+          ls -l .nsh/out
+      - uses: actions/upload-artifact@v7
+        with:
+          path: native/.nsh/out/secousse_*.deb
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Install, play
+        env:
+          SECOUSSE_MUTE: 1
+          SECOUSSE_DATA_DIR: ${{ runner.temp }}/secousse
+          RUST_LOG: warn,secousse_nsh=debug
+        run: |
+          sudo apt-get install -y ./.nsh/out/secousse_*.deb
+          login=$(curl -s https://gql.twitch.tv/gql -H 'Client-ID: kimne78kx3ncx6brgo4mv6wki5h1ko' \
+            -d '{"query":"{streams(first:1){edges{node{broadcaster{login}}}}}"}' | jq -r '.data.streams.edges[0].node.broadcaster.login')
+          mkdir -p "$SECOUSSE_DATA_DIR"
+          echo "{\"gridChannels\":[\"$login\"]}" > "$SECOUSSE_DATA_DIR/prefs.json"
+          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c '
+            Secousse & app=$!
+            sleep 40
+            import -window root linux.png
+            kill $app'
+          log="$SECOUSSE_DATA_DIR/logs/secousse.log"
+          grep -v 'stats {\|device_id' "$log" | cut -c1-200 | tail -30
+          grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%6==0'
+          shown=$(grep 'stats {' "$log" | tail -1 | sed 's/.*stats //' | jq .shown)
+          [ "$shown" -gt 100 ] || { echo "::error::only $shown pictures shown"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-window
+          path: native/linux.png
+          if-no-files-found: warn
+
+  # An installed app updates itself, from a server on the same machine.
+  update:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[update]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - run: tools/update-test.sh

@@ -1,0 +1,529 @@
+//! What every view reads: the grid, the lists, the login. Each field is a
+//! signal, so `Ctx` is `Copy` and goes by value into closures.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use nsh_core::prelude::*;
+use secousse_core::model::{self, Channel, Me};
+use serde::{Deserialize, Serialize};
+
+pub const GRID_MAX_TILES: usize = 4;
+/// How often the lists and the stream info refresh, as in the Tauri app.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Tab {
+    Following,
+    #[default]
+    Browse,
+}
+
+/// What survives a restart: the Tauri app's localStorage keys.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Prefs {
+    pub grid_channels: Vec<String>,
+    pub focused_index: usize,
+    pub active_tab: Tab,
+    pub sidebar_open: bool,
+    pub chat_open: bool,
+    pub volume: f64,
+    pub muted: bool,
+    /// The height of the quality last picked, -1 for Auto.
+    pub preferred_quality_height: i64,
+    /// "system", or a language code.
+    pub language: String,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            grid_channels: Vec::new(),
+            focused_index: 0,
+            active_tab: Tab::Browse,
+            sidebar_open: true,
+            chat_open: true,
+            volume: 1.0,
+            muted: false,
+            preferred_quality_height: -1,
+            language: "system".to_owned(),
+        }
+    }
+}
+
+fn prefs_file() -> std::path::PathBuf {
+    secousse_core::data_dir().join("prefs.json")
+}
+
+fn load_prefs() -> Prefs {
+    let mut p: Prefs = std::fs::read(prefs_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    p.grid_channels.truncate(GRID_MAX_TILES);
+    if p.focused_index >= p.grid_channels.len() {
+        p.focused_index = 0;
+    }
+    p
+}
+
+fn save_prefs(p: &Prefs) {
+    let file = prefs_file();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match serde_json::to_vec_pretty(p) {
+        Ok(b) => {
+            if let Err(e) = std::fs::write(&file, b) {
+                log::warn!("cannot save the preferences: {e}");
+            }
+        }
+        Err(e) => log::warn!("cannot save the preferences: {e}"),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Ctx {
+    pub prefs: Signal<Prefs>,
+    /// The logged-in user. None when logged out or not known yet.
+    pub me: Signal<Option<Me>>,
+    /// The stored login has been checked: until then `me` is not to be trusted.
+    pub auth_resolved: Signal<bool>,
+    /// A login is waiting for the browser.
+    pub logging_in: Signal<bool>,
+    pub followed: Signal<Vec<Channel>>,
+    pub followed_loading: Signal<bool>,
+    pub top: Signal<Vec<Channel>>,
+    pub top_loading: Signal<bool>,
+    /// `get_user_info` of each channel on screen, by login.
+    pub info: Signal<HashMap<String, Channel>>,
+    /// Stream Together guests by channel id, for the lists.
+    pub collabs: Signal<HashMap<String, Vec<model::Guest>>>,
+    pub fullscreen: Signal<bool>,
+    /// The channels open in pop-out windows.
+    pub popouts: Signal<Vec<String>>,
+    /// Channels whose info failed and is being read again soon.
+    info_retrying: Stored<HashSet<String>>,
+    /// The app's: the owner of these signals and of the loads that write them.
+    owner: Owner,
+    /// The sidebar's width, which slides between open and closed.
+    pub sidebar: crate::slide::Slide,
+}
+
+impl Ctx {
+    pub fn new() -> Ctx {
+        let prefs = signal(load_prefs());
+        let open = prefs.with_untracked(|p| p.sidebar_open);
+        // Saved on every change: the user's actions are the only writers.
+        effect(move || prefs.with(save_prefs));
+        Ctx {
+            prefs,
+            me: signal(None),
+            auth_resolved: signal(false),
+            logging_in: signal(false),
+            followed: signal(Vec::new()),
+            followed_loading: signal(false),
+            top: signal(Vec::new()),
+            top_loading: signal(false),
+            info: signal(HashMap::new()),
+            collabs: signal(HashMap::new()),
+            fullscreen: signal(false),
+            sidebar: crate::slide::Slide::new(crate::sidebar::width(open)),
+            popouts: signal(Vec::new()),
+            info_retrying: stored(HashSet::new()),
+            owner: Owner::current(),
+        }
+    }
+
+    /// Starts `future` under the app's owner. Under a view's, a rebuild of
+    /// that view (a dynamic, an effect) would cancel it and leave its loading
+    /// flag set.
+    pub fn spawn(self, future: impl Future<Output = ()> + 'static) {
+        self.owner.run(|| {
+            spawn(future);
+        });
+    }
+
+    pub fn channels(self) -> Vec<String> {
+        self.prefs.with(|p| p.grid_channels.clone())
+    }
+
+    pub fn focused(self) -> Option<String> {
+        self.prefs.with(|p| p.grid_channels.get(p.focused_index).cloned())
+    }
+
+    pub fn can_add(self) -> bool {
+        self.prefs.with(|p| p.grid_channels.len() < GRID_MAX_TILES)
+    }
+
+    /// Plays one channel alone, or nothing for the browse page.
+    pub fn select(self, login: Option<&str>) {
+        self.prefs.update(|p| {
+            p.grid_channels = login.map_or_default(|l| vec![l.to_owned()]);
+            p.focused_index = 0;
+        });
+    }
+
+    /// Adds a tile, or focuses it if it is already there. A full grid opens
+    /// a pop-out instead.
+    pub fn add_to_grid(self, login: &str) {
+        let at = self.prefs.with_untracked(|p| p.grid_channels.iter().position(|c| c == login));
+        if let Some(i) = at {
+            self.prefs.update(|p| p.focused_index = i);
+        } else if self.can_add() {
+            self.prefs.update(|p| {
+                p.grid_channels.push(login.to_owned());
+                p.focused_index = p.grid_channels.len() - 1;
+            });
+        } else {
+            crate::popout::open(self, login);
+        }
+    }
+
+    pub fn remove_tile(self, at: usize) {
+        self.prefs.update(|p| {
+            if at >= p.grid_channels.len() {
+                return;
+            }
+            p.grid_channels.remove(at);
+            let n = p.grid_channels.len();
+            if n == 0 || at < p.focused_index {
+                p.focused_index = p.focused_index.saturating_sub(1);
+            }
+            p.focused_index = p.focused_index.min(n.saturating_sub(1));
+        });
+    }
+
+    pub fn focus(self, at: usize) {
+        if self.prefs.with_untracked(|p| p.focused_index != at) {
+            self.prefs.update(|p| p.focused_index = at);
+        }
+    }
+
+    pub fn set_sidebar(self, open: bool) {
+        if self.prefs.with_untracked(|p| p.sidebar_open) == open {
+            return;
+        }
+        self.prefs.update(|p| p.sidebar_open = open);
+        self.sidebar.to(crate::sidebar::width(open));
+    }
+
+    pub fn set_tab(self, tab: Tab) {
+        self.prefs.update(|p| p.active_tab = tab);
+        if tab == Tab::Browse && self.top.with_untracked(Vec::is_empty) {
+            self.load_top(false);
+        }
+    }
+
+    pub fn load_top(self, refresh: bool) {
+        if self.top_loading.get_untracked() {
+            return;
+        }
+        if !refresh {
+            self.top_loading.set(true);
+        }
+        let (top, loading, collabs) = (self.top, self.top_loading, self.collabs);
+        self.spawn(async move {
+            let res = secousse_core::spawn(async { secousse_core::client().get_top_streams(30).await }).await;
+            match res {
+                Ok(Ok(data)) => {
+                    let list = model::top_streams(&data);
+                    load_collabs(collabs, &list);
+                    top.set(list);
+                }
+                Ok(Err(e)) => log::warn!("top streams: {e:#}"),
+                Err(e) => log::warn!("top streams: {e}"),
+            }
+            loading.set(false);
+        });
+    }
+
+    pub fn load_followed(self, refresh: bool) {
+        let Some(me) = self.me.get_untracked() else {
+            self.followed.set(Vec::new());
+            return;
+        };
+        if !refresh {
+            self.followed_loading.set(true);
+        }
+        let (followed, loading, collabs) = (self.followed, self.followed_loading, self.collabs);
+        self.spawn(async move {
+            let res = secousse_core::spawn(async move { secousse_core::client().get_followed_channels(&me.id).await }).await;
+            match res {
+                Ok(Ok(data)) => {
+                    let list = model::followed(&data);
+                    load_collabs(collabs, &list);
+                    followed.set(list);
+                }
+                // As `useAuth`: a failed load empties the list.
+                Ok(Err(e)) => {
+                    log::warn!("followed channels: {e:#}");
+                    followed.set(Vec::new());
+                }
+                Err(e) => {
+                    log::warn!("followed channels: {e}");
+                    followed.set(Vec::new());
+                }
+            }
+            loading.set(false);
+        });
+    }
+
+    /// Reads who the stored login belongs to, then their followed channels.
+    pub fn resolve_login(self) {
+        let (me, resolved) = (self.me, self.auth_resolved);
+        self.spawn(async move {
+            // Not on the window's thread: a locked keyring waits for its password.
+            let found = if secousse_core::spawn(async { secousse_core::is_logged_in() }).await.unwrap_or(false) {
+                match secousse_core::spawn(async { secousse_core::client().get_self_info().await }).await {
+                    Ok(Ok(data)) => model::me(&data),
+                    Ok(Err(e)) => {
+                        // Only a refused token is forgotten: a network error at
+                        // launch must not log the user out for good.
+                        if format!("{e:#}").starts_with("Helix API error 401") {
+                            log::info!("stored login is invalid, clearing it: {e:#}");
+                            secousse_core::set_token(None);
+                        } else {
+                            log::warn!("cannot check the stored login: {e:#}");
+                        }
+                        None
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            me.set(found);
+            resolved.set(true);
+            self.load_followed(false);
+        });
+    }
+
+    pub fn login(self) {
+        // The server still waits: a closed tab must not leave the button dead.
+        if self.logging_in.get_untracked() {
+            drop(open_url(secousse_core::auth::authorize_url()));
+            return;
+        }
+        self.logging_in.set(true);
+        let logging_in = self.logging_in;
+        self.spawn(async move {
+            let waiting = secousse_core::spawn(secousse_core::auth::catch_token());
+            // The server listens before the browser comes back to it.
+            drop(open_url(secousse_core::auth::authorize_url()));
+            match waiting.await {
+                Ok(Ok(token)) => {
+                    if let Err(e) = secousse_core::spawn(async move { secousse_core::set_token(Some(token)) }).await {
+                        log::warn!("login: {e}");
+                    }
+                    self.resolve_login();
+                }
+                Ok(Err(e)) => log::warn!("login: {e:#}"),
+                Err(e) => log::warn!("login: {e}"),
+            }
+            logging_in.set(false);
+        });
+    }
+
+    pub fn logout(self) {
+        secousse_core::set_token(None);
+        self.me.set(None);
+        self.followed.set(Vec::new());
+    }
+
+    /// Reads one channel's info now. The minute tick reads it again while it
+    /// is on screen.
+    pub fn load_info(self, login: &str) {
+        self.fetch_info(login.to_owned(), None);
+    }
+
+    /// `failures` counts the failed reads of a retry chain, `None` outside one.
+    /// Until a read succeeds the player cannot tell live from offline, so a
+    /// failure is retried after 2, 4, 8... seconds, up to a minute, as `useUserInfo`.
+    fn fetch_info(self, login: String, failures: Option<u32>) {
+        let info = self.info;
+        self.spawn(async move {
+            let l = login.clone();
+            let res = secousse_core::spawn(async move { secousse_core::client().get_user_info(&l).await }).await;
+            let error = match res {
+                Ok(Ok(data)) => {
+                    if let Some(c) = data.get("user").and_then(model::channel) {
+                        info.update(|m| {
+                            m.insert(login.clone(), c);
+                        });
+                    }
+                    None
+                }
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(e) => Some(e.to_string()),
+            };
+            let Some(e) = error else {
+                self.info_retrying.with(|r| r.remove(&login));
+                return;
+            };
+            log::warn!("info of {login}: {e}");
+            // A failure outside the chain leaves the retries to it.
+            if failures.is_none() && self.info_retrying.with(|r| r.contains(&login)) {
+                return;
+            }
+            if !self.on_screen(&login) {
+                self.info_retrying.with(|r| r.remove(&login));
+                return;
+            }
+            self.info_retrying.with(|r| r.insert(login.clone()));
+            let n = failures.unwrap_or(0);
+            self.owner.run(|| {
+                set_timeout(info_backoff(n), move || self.fetch_info(login, Some(n + 1)));
+            });
+        });
+    }
+
+    fn on_screen(self, login: &str) -> bool {
+        self.prefs.with_untracked(|p| p.grid_channels.iter().any(|c| c == login)) || self.popouts.with_untracked(|p| p.iter().any(|c| c == login))
+    }
+
+    /// Starts the work that runs on its own: the first loads, the refreshes.
+    pub fn start(self) {
+        self.resolve_login();
+        self.load_top(false);
+        for ch in self.channels() {
+            self.load_info(&ch);
+        }
+        set_interval(REFRESH_EVERY, move || {
+            match self.prefs.with_untracked(|p| p.active_tab) {
+                Tab::Following if self.me.with_untracked(Option::is_some) => self.load_followed(true),
+                Tab::Browse => self.load_top(true),
+                Tab::Following => {}
+            }
+            for ch in self.prefs.with_untracked(|p| p.grid_channels.clone()) {
+                self.load_info(&ch);
+            }
+        });
+        set_interval(REFRESH_EVERY, move || self.report_watch());
+        // A channel new to the grid gets its info at once.
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(self.channels()));
+        effect(move || {
+            let now = self.channels();
+            let mut seen = seen.borrow_mut();
+            for ch in now.iter().filter(|c| !seen.contains(c)) {
+                untracked(|| self.load_info(ch));
+            }
+            *seen = now;
+        });
+    }
+}
+
+impl Ctx {
+    /// Tells Twitch a minute of the focused channel was watched, as the
+    /// Tauri app's spade loop does every 60 s.
+    fn report_watch(self) {
+        let target = self.me.with_untracked(|me| {
+            self.prefs.with_untracked(|p| {
+                self.info.with_untracked(|i| watch_target(me.as_ref(), p.grid_channels.get(p.focused_index).map(String::as_str), i))
+            })
+        });
+        let Some(w) = target else { return };
+        secousse_core::spawn(async move {
+            let client = secousse_core::client();
+            if !client.is_authenticated() {
+                return;
+            }
+            if let Err(e) = client.send_spade_event(&w.channel_login, &w.channel_id, &w.stream_id, &w.user_id).await {
+                log::warn!("watch report for {}: {e:#}", w.channel_login);
+            }
+        });
+    }
+}
+
+/// The wait after `failures` failed reads: 2 s, doubled each time, up to a minute.
+pub fn info_backoff(failures: u32) -> Duration {
+    let secs = 2_u64.saturating_mul(2_u64.saturating_pow(failures));
+    Duration::from_secs(secs).min(REFRESH_EVERY)
+}
+
+/// What the Tauri app's `update_watch_state` carries.
+#[derive(Debug, PartialEq)]
+pub struct Watch {
+    pub channel_login: String,
+    pub channel_id: String,
+    pub stream_id: String,
+    pub user_id: String,
+}
+
+/// The focused channel, while logged in and while it is live.
+pub fn watch_target(me: Option<&Me>, focused: Option<&str>, info: &HashMap<String, Channel>) -> Option<Watch> {
+    let me = me.filter(|m| !m.id.is_empty())?;
+    let ch = info.get(focused?)?;
+    let stream = ch.stream.as_ref().filter(|s| !s.id.is_empty())?;
+    (!ch.id.is_empty()).then(|| Watch {
+        channel_login: ch.login.clone(),
+        channel_id: ch.id.clone(),
+        stream_id: stream.id.clone(),
+        user_id: me.id.clone(),
+    })
+}
+
+/// Stream Together sessions of the channels in a list, read anonymously.
+fn load_collabs(collabs: Signal<HashMap<String, Vec<model::Guest>>>, list: &[Channel]) {
+    let ids: Vec<String> = list.iter().map(|c| c.id.clone()).filter(|id| !id.is_empty()).collect();
+    if ids.is_empty() {
+        return;
+    }
+    spawn(async move {
+        let asked = ids.clone();
+        let res = secousse_core::spawn(async move { secousse_core::client().get_collaborations(ids).await }).await;
+        if let Ok(Ok(data)) = res {
+            let found = model::collaborations(&data);
+            // A session that ended is missing from the answer: drop it.
+            collabs.update(|m| {
+                m.retain(|id, _| !asked.contains(id));
+                m.extend(found);
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn channel(live: bool) -> Channel {
+        Channel {
+            id: "42".to_owned(),
+            login: "zerator".to_owned(),
+            stream: live.then(|| model::Stream { id: "777".to_owned(), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    fn me() -> Me {
+        Me { id: "9".to_owned(), ..Default::default() }
+    }
+
+    #[test]
+    fn info_retries_back_off_to_a_minute() {
+        let secs: Vec<u64> = (0..7).map(|n| info_backoff(n).as_secs()).collect();
+        assert_eq!(secs, [2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(info_backoff(200), REFRESH_EVERY);
+    }
+
+    #[test]
+    fn watch_needs_a_login_and_a_live_focused_channel() {
+        let focused = Some("zerator");
+        let live = HashMap::from([("zerator".to_owned(), channel(true))]);
+        let offline = HashMap::from([("zerator".to_owned(), channel(false))]);
+        let want = Watch {
+            channel_login: "zerator".to_owned(),
+            channel_id: "42".to_owned(),
+            stream_id: "777".to_owned(),
+            user_id: "9".to_owned(),
+        };
+        assert_eq!(watch_target(Some(&me()), focused, &live), Some(want));
+        assert_eq!(watch_target(None, focused, &live), None);
+        assert_eq!(watch_target(Some(&me()), focused, &offline), None);
+        assert_eq!(watch_target(Some(&me()), None, &live), None);
+        assert_eq!(watch_target(Some(&me()), Some("other"), &live), None);
+    }
+}

@@ -1,0 +1,66 @@
+# Secousse native (prototype)
+
+A native version of Secousse for macOS, Windows and Linux, built with [NSH](https://nsh.dev), with no web view. Our own MPEG-TS and fMP4 demuxer feeds the system's player: AVFoundation, Windows' `MediaPlayer`, or GStreamer.
+
+## Run
+
+```sh
+cargo run --release
+```
+
+### Linux
+
+Needs GTK 4.14 and GStreamer 1.24 or later (Ubuntu 24.04). To build on Ubuntu:
+
+```sh
+sudo apt install build-essential clang libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gl gstreamer1.0-libav
+```
+
+The graphics card decodes the video where it can, else the processor. The log says which: `playing with vah264dec, Direct`. If the picture is wrong, `SECOUSSE_DECODER=avdec_h264` makes the processor decode.
+
+The login is kept by the desktop's Secret Service (GNOME Keyring, KWallet). Without one, you log in again at each start.
+
+## Downloads
+
+A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `native/` or the workflow itself.
+
+## Releases
+
+A `native-v1.2.3` tag builds version 1.2.3 and puts it in a **draft** release (`.github/workflows/native-release.yml`). The version comes from the tag and must be above the last Tauri one. Publishing the draft by hand is what updates people:
+
+| File | Read by | Gives |
+|---|---|---|
+| `native.json`, `latest.json.sig` | the native app | the new version |
+| `latest.json` | the Tauri app on Windows, and on Macs before 0.4.5 | the native app on Windows (`.exe` installs), 0.4.5 on a Mac |
+| `macos-native.json` | the Tauri app 0.4.5 on Apple Silicon with macOS 14 | the native app |
+| `macos-tauri.json` | the Tauri app 0.4.5 on other Macs | nothing newer than 0.4.5 |
+
+- The Tauri app 0.4.5 must be published first: the workflow refuses to run without it.
+- Linux and the Windows `.msi` have no entry, so they stay on the Tauri app.
+- Every app reads the newest release: after the first native one, a release without these files stops the updates.
+- Secrets: `NATIVE_UPDATE_KEY` (the key of `updater.publicKey`), and the Tauri app's two.
+
+## The Tauri app's taskbar pin (Windows)
+
+The two apps live in different folders, so a taskbar pin of the Tauri app would keep opening the old one. At each start, the app points such a pin at itself. `Secousse.exe --fix-pin` does only that, without a window: an installer must run it before it removes the Tauri app, whose uninstaller deletes the pins that open it.
+
+## Logs
+
+The app logs at info level (`RUST_LOG` overrides it) to stderr and to `~/Library/Logs/com.kernoeb.secousse/secousse.log` (Linux: `~/.local/share/com.kernoeb.secousse/logs/secousse.log`). At 5 MB the file becomes `secousse.old.log` and a new one starts. With `SECOUSSE_DATA_DIR`, the log goes to its `logs` folder.
+
+## Tests
+
+```sh
+cargo test --release --lib
+```
+
+The UI tests (`*.test.tsx`) open the real app, which reads and saves its preferences. Point it at a scratch folder so your own stay as they are:
+
+```sh
+SECOUSSE_DATA_DIR=/tmp/secousse-test nsh test --target macos --release chat.test.tsx
+```
+
+`SECOUSSE_DATA_DIR` replaces the data folder (`prefs.json`, `device_id`) and also keeps the app away from the keychain: it starts logged out and a login is not saved. `nsh test` passes the variable on to the app, headless or with `--target`.
+
+`SECOUSSE_REPLAY=<playlist URL>` plays that media playlist instead of the channel's, for example a recorded ad served from this computer.
