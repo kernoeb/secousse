@@ -1,4 +1,4 @@
-# Secousse native (prototype)
+# Secousse native
 
 A native version of Secousse for macOS, Windows and Linux, built with [NSH](https://nsh.dev), with no web view. Our own MPEG-TS and fMP4 demuxer feeds the system's player: AVFoundation, Windows' `MediaPlayer`, or GStreamer.
 
