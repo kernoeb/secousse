@@ -272,7 +272,8 @@ fn dropdown(
                         .shadow_lg()
                         .overflow_hidden()
                         .child(
-                            scroll().flex_shrink(1.0).min_h(px(0.0)).children(
+                            // The keyboard is up while one searches: the first tap must open the channel.
+                            scroll().keyboard_taps(KeyboardTaps::Handled).flex_shrink(1.0).min_h(px(0.0)).children(
                                 results.with(|list| list.iter().map(|r| result_row(ctx, r, clear)).collect::<Vec<_>>()),
                             ),
                         ),
@@ -326,6 +327,9 @@ fn result_row(ctx: Ctx, r: &Channel, done: impl Fn() + Copy + 'static) -> View {
             } else {
                 ctx.select(Some(&login));
                 done();
+                if cfg!(target_os = "android") {
+                    dismiss_keyboard();
+                }
             }
         })
         .child(avatar(r.avatar.clone(), 40.0).bg(c(SURFACE)))
@@ -497,5 +501,6 @@ fn choices(anchor: ElementRef, open: Signal<bool>, items: View) -> impl IntoElem
         .align(Align::End)
         .offset(px(4.0))
         .on_press_outside(move |_: &Point<Points>| open.set(false))
+        .on_cancel(move || open.set(false))
         .child(items.min_w(px(180.0)).py(px(4.0)).rounded(px(6.0)).border_1().border_color(c(BORDER)).bg(c(ELEVATED)).shadow_lg())
 }

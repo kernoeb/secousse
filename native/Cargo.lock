@@ -4183,6 +4183,7 @@ dependencies = [
  "gst-plugin-gtk4",
  "gstreamer",
  "gstreamer-app",
+ "image",
  "jiff",
  "log",
  "ndk",

@@ -423,8 +423,8 @@ fn button(content: View, hint: impl Fn() -> String + 'static, on_press: impl Fn(
 
 /// Back 30 and 10 s; while rewound, forward 10 s, how far behind, and live.
 /// Only the way back to live without room for `skips`: the timeline and the
-/// arrow keys do the rest.
-pub fn buttons(rw: Rewind, skips: Memo<bool>) -> View {
+/// arrow keys do the rest. `backs` keeps the skips back on their own.
+pub fn buttons(rw: Rewind, skips: Memo<bool>, backs: Memo<bool>) -> View {
     let back = move |seconds: u32| {
         button(
             view().flex_row().items_center().gap(px(2.0)).child(lucide(Lucide::RotateCcw, 16.0, WHITE)).child(label(seconds.to_string(), 12.0, WHITE)),
@@ -437,7 +437,7 @@ pub fn buttons(rw: Rewind, skips: Memo<bool>) -> View {
         .flex_row()
         .items_center()
         .gap(px(4.0))
-        .child(dynamic(move || skips.get().then(|| view().flex_row().items_center().gap(px(4.0)).child(back(30)).child(back(10)))))
+        .child(dynamic(move || backs.get().then(|| view().flex_row().items_center().gap(px(4.0)).child(back(30)).child(back(10)))))
         .child(dynamic(move || {
             rw.rewound().then(|| {
                 let behind_now = move || rw.broadcast().map_or(String::new(), |b| behind(rw.elapsed(&b) - rw.position.get()));

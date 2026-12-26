@@ -8,6 +8,7 @@ pub mod chat;
 pub mod emotes;
 pub mod migrate;
 pub mod model;
+pub mod pictures;
 pub mod twitch;
 
 use std::collections::{HashMap, HashSet};

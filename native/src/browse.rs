@@ -14,7 +14,8 @@ const MIN_CARD_W: f32 = if cfg!(target_os = "android") { 260.0 } else { 180.0 };
 const GAP: f32 = 16.0;
 const PADDING: f32 = if cfg!(target_os = "android") { 16.0 } else { 24.0 };
 const MAX_COLUMNS: f32 = 4.0;
-/// The width Twitch sends thumbnails at (`previewImageURL(width: 440)`).
+/// The width thumbnails are drawn at, before they are scaled to their card.
+/// Twitch sends them at 960 pixels, for screens with two or more per point.
 const THUMB_W: f32 = 440.0;
 
 pub fn browse(ctx: Ctx) -> Scroll {
@@ -107,7 +108,7 @@ fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
                 .h(thumb_h)
                 .bg(c(BASE))
                 .overflow_hidden()
-                // Drawn at the thumbnail's own size and scaled: a view that
+                // Always drawn at one size and scaled: a view that
                 // grows makes NSH decode the picture again, which flickered
                 // all the cards while the sidebar slid.
                 .child((!s.preview.is_empty()).then(|| {

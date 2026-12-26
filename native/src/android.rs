@@ -3,29 +3,50 @@
 
 use nsh::jni::JNIEnv;
 use nsh::jni::objects::{JObject, JString, JValue};
+use nsh::receiver::{self, Receiver};
 use nsh_core::element::Lifecycle;
 use nsh_core::prelude::*;
+use tokio::sync::Notify;
 
 /// `ActivityInfo`'s orientations, and `WindowInsetsController`'s way for the bars.
 const SENSOR_LANDSCAPE: i32 = 6;
 const UNSPECIFIED: i32 = -1;
 const BY_SWIPE: i32 = 2;
 
+/// What the downloaded pictures and the chat's emotes may take on the phone
+/// when the app starts.
+const PICTURES_MAX: u64 = 48 << 20;
+const EMOTES_MAX: u64 = 16 << 20;
+
 pub fn start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        match files_dir() {
+        match folder("getFilesDir") {
             Ok(dir) => secousse_core::set_data_dir(dir.into()),
             Err(e) => log::error!("no folder for the app's files: {e}"),
         }
         secousse_core::auth::open_store();
+        match folder("getCacheDir") {
+            Ok(dir) => drop(std::thread::spawn(move || {
+                let dir = std::path::Path::new(&dir);
+                for (name, max) in [("nsh/com.kernoeb.secousse/images", PICTURES_MAX), (crate::emote_view::FOLDER, EMOTES_MAX)] {
+                    if let Err(e) = secousse_core::pictures::trim(&dir.join(name), max)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        log::warn!("{name} not trimmed: {e}");
+                    }
+                }
+            })),
+            Err(e) => log::warn!("no folder for the pictures: {e}"),
+        }
     });
 }
 
-fn files_dir() -> nsh::jni::errors::Result<String> {
+/// The app's folder that `getter` of its `Context` gives.
+pub fn folder(getter: &str) -> nsh::jni::errors::Result<String> {
     nsh::with_env(|env| {
         let app = env.call_static_method("android/app/ActivityThread", "currentApplication", "()Landroid/app/Application;", &[])?.l()?;
-        let dir: JObject<'_> = env.call_method(&app, "getFilesDir", "()Ljava/io/File;", &[])?.l()?;
+        let dir: JObject<'_> = env.call_method(&app, getter, "()Ljava/io/File;", &[])?.l()?;
         let path: JString<'_> = env.call_method(&dir, "getAbsolutePath", "()Ljava/lang/String;", &[])?.l()?.into();
         Ok(env.get_string(&path)?.into())
     })
@@ -199,6 +220,67 @@ pub fn float(on: bool, at: [f32; 4]) {
         env.call_method(&builder, "setAspectRatio", format!("(Landroid/util/Rational;)L{BUILDER};"), &[JValue::Object(&shape)])?;
         env.call_method(&builder, "setSourceRectHint", format!("(Landroid/graphics/Rect;)L{BUILDER};"), &[JValue::Object(&rect)])?;
         env.call_method(&builder, "setAutoEnterEnabled", format!("(Z)L{BUILDER};"), &[JValue::Bool(on.into())])?;
+        let params = env.call_method(&builder, "build", "()Landroid/app/PictureInPictureParams;", &[])?.l()?;
+        env.call_method(activity, "setPictureInPictureParams", "(Landroid/app/PictureInPictureParams;)V", &[JValue::Object(&params)])?;
+        Ok(())
+    });
+}
+
+/// The small window's button was pressed.
+pub static PRESSED: Notify = Notify::const_new();
+
+/// The pause or play button of the small window.
+pub fn pause_button(playing: bool) {
+    /// `android.R.drawable`'s icons, and `PendingIntent`'s flags: update the
+    /// current one, immutable.
+    const PAUSE: i32 = 0x0108_0023;
+    const PLAY: i32 = 0x0108_0024;
+    const FLAGS: i32 = 0x0800_0000 | 0x0400_0000;
+    const ACTION: &str = "com.kernoeb.secousse.PAUSE";
+    static HEARD: std::sync::OnceLock<Receiver> = std::sync::OnceLock::new();
+    on_screen("set the small window's button", move |env, activity| {
+        if sdk(env)? < 31 {
+            return Ok(());
+        }
+        if HEARD.get().is_none() {
+            let heard = receiver::register(env, ACTION, |_, _| {
+                PRESSED.notify_one();
+                Ok(())
+            })?;
+            let _ = HEARD.set(heard);
+        }
+        let action = env.new_string(ACTION)?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
+        let package = env.call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+        env.call_method(&intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&package)])?;
+        let pending = env
+            .call_static_method(
+                "android/app/PendingIntent",
+                "getBroadcast",
+                "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                &[JValue::Object(activity), JValue::Int(0), JValue::Object(&intent), JValue::Int(FLAGS)],
+            )?
+            .l()?;
+        let system = env.new_string("android")?;
+        let icon = env
+            .call_static_method(
+                "android/graphics/drawable/Icon",
+                "createWithResource",
+                "(Ljava/lang/String;I)Landroid/graphics/drawable/Icon;",
+                &[JValue::Object(&system), JValue::Int(if playing { PAUSE } else { PLAY })],
+            )?
+            .l()?;
+        // Only screen readers use the name: they read these signs in the user's language.
+        let name = env.new_string(if playing { "⏸" } else { "▶" })?;
+        let button = env.new_object(
+            "android/app/RemoteAction",
+            "(Landroid/graphics/drawable/Icon;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Landroid/app/PendingIntent;)V",
+            &[JValue::Object(&icon), JValue::Object(&name), JValue::Object(&name), JValue::Object(&pending)],
+        )?;
+        let list = env.call_static_method("java/util/Collections", "singletonList", "(Ljava/lang/Object;)Ljava/util/List;", &[JValue::Object(&button)])?.l()?;
+        // What is not set here stays as `float` set it.
+        let builder = env.new_object("android/app/PictureInPictureParams$Builder", "()V", &[])?;
+        env.call_method(&builder, "setActions", "(Ljava/util/List;)Landroid/app/PictureInPictureParams$Builder;", &[JValue::Object(&list)])?;
         let params = env.call_method(&builder, "build", "()Landroid/app/PictureInPictureParams;", &[])?.l()?;
         env.call_method(activity, "setPictureInPictureParams", "(Landroid/app/PictureInPictureParams;)V", &[JValue::Object(&params)])?;
         Ok(())

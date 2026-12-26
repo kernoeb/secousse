@@ -9,6 +9,8 @@ mod chat;
 mod controls;
 mod demo;
 mod demux;
+#[cfg(target_os = "android")]
+mod emote_view;
 mod grid;
 mod i18n;
 mod info;
@@ -72,6 +74,7 @@ pub fn components(components: &nsh_platform_linux::Components) {
 pub fn components(components: &nsh::Components) {
     android::start();
     logging::init();
+    emote_view::register(components);
     player::register(components);
 }
 

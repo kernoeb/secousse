@@ -45,6 +45,10 @@ struct Dock {
     /// Counts the moves: only the last one says it is at rest.
     moves: Signal<u32>,
     playing: Signal<bool>,
+    /// Counts the presses of the small window's button.
+    presses: Signal<u32>,
+    /// The screen's: what ends a move must outlive the view that began it.
+    owner: Owner,
 }
 
 /// Where the player is in the corner, for this window.
@@ -82,6 +86,8 @@ impl Dock {
             moving: signal(false),
             moves: signal(0),
             playing: signal(false),
+            presses: signal(0),
+            owner: Owner::current(),
         };
         // A new window size (a turn, the small window) moves it at once; the
         // rest of the time it springs.
@@ -119,12 +125,14 @@ impl Dock {
         let to = if self.ctx.mini.get_untracked() { corner().down } else { 0.0 };
         let turn = self.start();
         let done = self.drag.spring(to, Spring { velocity: speed, ..Spring::new(320.0).damping_ratio(0.9) });
-        spawn(async move {
-            // Cut short: a newer move has the last word.
-            let _ = done.await;
-            if self.moves.get_untracked() == turn {
-                self.moving.set(false);
-            }
+        self.owner.run(|| {
+            spawn(async move {
+                // Cut short: a newer move has the last word.
+                let _ = done.await;
+                if self.moves.get_untracked() == turn {
+                    self.moving.set(false);
+                }
+            });
         });
     }
 
@@ -172,10 +180,15 @@ impl Dock {
                 let (x, y) = (e.translation.x.0, e.translation.y.0);
                 if !e.cancelled && x.abs() > y.abs() && (x.abs() > CLOSE || e.velocity_x.abs() > 800.0) {
                     let away = self.slide.timing(window().width.0.copysign(x), 160.0, Easing::EaseOut);
-                    spawn(async move {
-                        let _ = away.await;
-                        close();
-                        self.slide.set(0.0);
+                    self.owner.run(|| {
+                        spawn(async move {
+                            let _ = away.await;
+                            // A stream opened meanwhile stays.
+                            if self.ctx.mini.get_untracked() {
+                                close();
+                            }
+                            self.slide.set(0.0);
+                        });
                     });
                     return;
                 }
@@ -201,11 +214,26 @@ impl Dock {
 pub fn root(ctx: Ctx) -> impl IntoElement {
     // Nothing starts on a second screen: it would take the chat over.
     let first = signal(false);
-    spawn(async move { first.set(!crate::android::close_if_second().await) });
     let hub = chat::Hub::new(ctx);
     let full = ctx.fullscreen;
     let watching = computed(move || ctx.focused().filter(|_| first.get()));
     let dock = Dock::new(ctx);
+    spawn(async move {
+        if crate::android::close_if_second().await {
+            return;
+        }
+        first.set(true);
+        loop {
+            crate::android::PRESSED.notified().await;
+            dock.presses.update(|n| *n += 1);
+        }
+    });
+    effect(move || {
+        let playing = dock.playing.get();
+        if watching.with(Option::is_some) {
+            crate::android::pause_button(playing);
+        }
+    });
     // Back leaves fullscreen, then sends the stream to the corner, then
     // leaves the app.
     on_back_press(move || {
@@ -331,6 +359,7 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
                 drag: std::rc::Rc::new(move |layer| dock.draggable(layer, over)),
                 bare,
                 playing: dock.playing,
+                presses: dock.presses,
             }),
         },
     );

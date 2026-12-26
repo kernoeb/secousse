@@ -27,6 +27,8 @@ pub const TINY: f32 = 300.0;
 /// The widths the skip buttons need: live, and rewound, when more of them show.
 const SKIPS_LIVE: f32 = 360.0;
 const SKIPS_REWOUND: f32 = 500.0;
+/// Below this a phone, once rewound, has room for the skips back or the quality.
+const PHONE_QUALITY: f32 = 384.0;
 const TICK: Duration = Duration::from_millis(500);
 const SLIDER_WIDTH: f32 = 80.0;
 const THUMB: f32 = 12.0;
@@ -40,6 +42,8 @@ pub struct Phone {
     pub bare: Memo<bool>,
     /// Set by the player: a stream is on, and not paused.
     pub playing: Signal<bool>,
+    /// Counts the presses of the small window's button.
+    pub presses: Signal<u32>,
 }
 
 pub struct Options {
@@ -213,10 +217,17 @@ fn live_view(
     phone: Option<Phone>,
 ) -> View {
     let bare = phone.as_ref().map(|p| p.bare);
-    if let Some(playing) = phone.as_ref().map(|p| p.playing) {
+    if let Some((playing, presses)) = phone.as_ref().map(|p| (p.playing, p.presses)) {
         effect(move || {
             let on = !s.paused.get();
             playing.set(on);
+        });
+        let seen = stored(presses.get_untracked());
+        effect(move || {
+            let n = presses.get();
+            if seen.replace(n) != n {
+                s.paused.update(|p| *p = !*p);
+            }
         });
         cleanup(move || playing.set(false));
     }
@@ -340,7 +351,13 @@ fn live_view(
             let n = stream.get()?;
             show().then(|| live_badge(n, rewound, move || !compact.get() || wide.get()))
         }))
-        .child(dynamic(move || show().then(|| controls(ctx, s, force, compact, fullscreen, rewind, width))))
+        .child(dynamic(move || {
+            show().then(|| {
+                let bar = controls(ctx, s, force, compact, fullscreen, rewind, width);
+                // A finger does not hover: only its touches say that the bar is in use.
+                bar.when(cfg!(target_os = "android"), |v| v.on_touch(move |_: &TouchEvent| idle.mark()))
+            })
+        }))
 }
 
 /// LIVE and the viewer count, top left; grey with a dim dot while rewound.
@@ -515,8 +532,11 @@ fn controls(
     });
     // A memo: each info refresh would rebuild the timeline, even under a drag.
     let seekable = rewind.map(|rw| (rw, computed(move || rw.visible())));
-    let tiny = computed(move || width.get() < TINY && rewind.is_some_and(crate::seekbar::Rewind::rewound));
+    let phone = cfg!(target_os = "android");
+    let tiny = computed(move || width.get() < if phone { PHONE_QUALITY } else { TINY } && rewind.is_some_and(crate::seekbar::Rewind::rewound));
     let skips = computed(move || width.get() >= if rewind.is_some_and(crate::seekbar::Rewind::rewound) { SKIPS_REWOUND } else { SKIPS_LIVE });
+    // A phone has no arrow keys. Were they to go, a second tap on "30" would land on "LIVE".
+    let backs = computed(move || skips.get() || (phone && width.get() >= SKIPS_LIVE));
     view()
         .absolute()
         .bottom(px(0.0))
@@ -534,7 +554,7 @@ fn controls(
                 .gap(px(4.0))
                 .child(play)
                 .child(volume)
-                .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| crate::seekbar::buttons(rw, skips)))))
+                .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| crate::seekbar::buttons(rw, skips, backs)))))
                 .child(view().flex_1())
                 .child(dynamic(move || (!tiny.get()).then(quality)))
                 .child(full),
@@ -608,6 +628,7 @@ fn quality_menu(ctx: Ctx, s: State, anchor: &ElementRef) -> Overlay {
         // Above the timeline.
         .offset(px(16.0))
         .on_press_outside(move |_: &Point<Points>| s.menu.set(false))
+        .on_cancel(move || s.menu.set(false))
         .child(
             view()
                 .min_w(px(140.0))

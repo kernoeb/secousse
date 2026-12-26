@@ -885,6 +885,7 @@ impl Panel {
             self.following.set(true);
             self.snapshot.set(None);
         });
+        self.user_scroll.replace(false);
         let list = self.list;
         set_timeout(Duration::from_millis(16), move || list.scroll_to_index(0, percentage(1.0), Points(0.0), false));
     }
@@ -1106,6 +1107,7 @@ fn header(shown: Shown) -> View {
 }
 
 fn messages(p: Panel) -> AnyElement {
+    let phone = cfg!(target_os = "android");
     list(move || p.rows(), move |at| {
         // Every new message changes the list; a cell is drawn again only when
         // its own line changes (another line, or a moderator's deletion).
@@ -1130,7 +1132,22 @@ fn messages(p: Panel) -> AnyElement {
     })
     .on_scroll(move |e: &ScrollEvent| {
         p.on_scroll(e);
-        p.user_scroll.replace(false);
+        if !phone {
+            p.user_scroll.replace(false);
+        }
+    })
+    // A finger is heard once for all the scrolls of its drag, then once for
+    // those of its glide.
+    .when(phone, |v| {
+        v.on_scroll_drag_end(move |_: &Point<Points>| {
+            p.user_scroll.replace(false);
+        })
+        .on_momentum_start(move |_: &Point<Points>| {
+            p.user_scroll.replace(true);
+        })
+        .on_momentum_end(move |_: &Point<Points>| {
+            p.user_scroll.replace(false);
+        })
     })
     .flex_1()
     .min_h(px(0.0))
@@ -1244,17 +1261,31 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
 
 /// An emote at the height of a line. A remote image has no width until it
 /// loads: it starts square, and later ones at the width it turned out to have.
-fn emote_image(hub: Hub, url: String) -> nsh_core::element::Image {
+fn emote_image(hub: Hub, url: String) -> EmoteImage {
     let width = signal(hub.emote_widths.with(|w| w.get(&url).copied()).unwrap_or(EMOTE_HEIGHT));
     let key = url.clone();
-    image(url).test_id("emote").h(px(EMOTE_HEIGHT)).w(move || px(width.get())).mx(px(2.0)).align_middle().on_load(move |size: &Size<DevicePixels>| {
-        let real = emote_width(size.width.0, size.height.0);
+    let sized = move |w: i32, h: i32| {
+        let real = emote_width(w, h);
         hub.emote_widths.with(|w| w.insert(key.clone(), real));
         if (width.get_untracked() - real).abs() > 0.5 {
             width.set(real);
         }
-    })
+    };
+    #[cfg(not(target_os = "android"))]
+    let img = image(url).on_load(move |size: &Size<DevicePixels>| sized(size.width.0, size.height.0));
+    // NSH redraws the screen at its full speed while one moves there.
+    #[cfg(target_os = "android")]
+    let img = native(crate::emote_view::NAME).prop("url", serde_json::json!(url)).on_native_event(move |e: &NativeEvent| {
+        let side = |k| e.data.get(k).and_then(serde_json::Value::as_i64).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
+        sized(side("w"), side("h"));
+    });
+    img.test_id("emote").h(px(EMOTE_HEIGHT)).w(move || px(width.get())).mx(px(2.0)).align_middle()
 }
+
+#[cfg(not(target_os = "android"))]
+type EmoteImage = nsh_core::element::Image;
+#[cfg(target_os = "android")]
+type EmoteImage = nsh_core::element::NativeView;
 
 /// The width of an image of `w` by `h` pixels shown at an emote's height.
 #[allow(clippy::cast_precision_loss, reason = "an image's size")]

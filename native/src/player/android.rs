@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ndk::media::media_codec::{DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection, OutputBuffer};
 use ndk::media::media_format::MediaFormat;
@@ -241,6 +241,8 @@ pub struct Host {
     view: GlobalRef,
     surface_view: GlobalRef,
     focus: Option<Focus>,
+    playing: bool,
+    muted: bool,
     _listeners: Vec<Proxy>,
 }
 
@@ -312,15 +314,26 @@ impl Host {
     }
 
     /// While a stream plays, the screen stays on and other apps are quiet.
-    pub fn playing(&self, env: &mut JNIEnv<'_>, on: bool) {
-        if let Some(focus) = &self.focus
-            && let Err(e) = focus.hold(env, on)
-        {
-            log::warn!("cannot ask for the sound: {e}");
-        }
+    pub fn playing(&mut self, env: &mut JNIEnv<'_>, on: bool) {
+        self.playing = on;
+        self.hold(env);
         if let Err(e) = env.call_method(self.surface_view.as_obj(), "setKeepScreenOn", "(Z)V", &[JValue::Bool(on.into())])
         {
             log::warn!("cannot keep the screen on: {e}");
+        }
+    }
+
+    pub fn muted(&mut self, env: &mut JNIEnv<'_>, on: bool) {
+        self.muted = on;
+        self.hold(env);
+    }
+
+    /// A muted stream leaves the other apps their sound.
+    fn hold(&self, env: &mut JNIEnv<'_>) {
+        if let Some(focus) = &self.focus
+            && let Err(e) = focus.hold(env, self.playing && !self.muted)
+        {
+            log::warn!("cannot ask for the sound: {e}");
         }
     }
 }
@@ -373,7 +386,15 @@ impl Output {
             })?;
             env.call_method(&frame, "addOnLayoutChangeListener", "(Landroid/view/View$OnLayoutChangeListener;)V", &[JValue::Object(sizes.as_obj())])?;
             let focus = Focus::new(env, context).inspect_err(|e| log::warn!("no sound focus: {e}")).ok();
-            let host = Host { view: inner.screen.frame.clone(), surface_view: inner.screen.surface_view.clone(), focus, _listeners: vec![surfaces, sizes] };
+            let host = Host {
+                view: inner.screen.frame.clone(),
+                surface_view: inner.screen.surface_view.clone(),
+                focus,
+                playing: false,
+                // Until its prop comes: a muted stream must not ask for the sound first.
+                muted: true,
+                _listeners: vec![surfaces, sizes],
+            };
             for (name, work) in [("video", video_thread as fn(&Arc<Inner>)), ("sound", sound_thread)] {
                 let inner = Arc::clone(&inner);
                 if let Err(e) = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
@@ -490,10 +511,9 @@ fn surface_changed(env: &mut JNIEnv<'_>, inner: &Arc<Inner>, method: &str, args:
             let mut s = lock(&inner.state);
             s.surface = None;
             inner.changed.notify_all();
-            for _ in 0..50 {
-                if s.drawn_on.is_none() {
-                    break;
-                }
+            // By the time, not by the wake-ups: each frame that arrives is one.
+            let until = Instant::now() + Duration::from_secs(1);
+            while s.drawn_on.is_some() && Instant::now() < until {
                 s = inner.wait(s, Duration::from_millis(20));
             }
         }
@@ -550,9 +570,11 @@ impl Pictured<'_> {
     }
 
     /// Hands the decoder what it takes. True when it took something.
-    fn feed(&mut self, inner: &Inner) -> Result<bool> {
+    fn feed(&mut self, inner: &Inner, epoch: u64) -> Result<bool> {
         if self.input.is_none() {
-            self.input = lock(&inner.state).video.take();
+            let mut s = lock(&inner.state);
+            // After a flush the key frame waits for the decoder's own.
+            self.input = if s.epoch == epoch { s.video.take() } else { None };
         }
         let Some(unit) = &self.input else { return Ok(false) };
         let took = put(self.codec, &unit.data, unit.pts)?;
@@ -571,7 +593,9 @@ impl Pictured<'_> {
         // The first one shows before the start: better than a black screen.
         let first = !self.any && due < 1.0;
         if !first && (due > AHEAD || clock.rate <= 0.0) {
-            return Ok(Some(Duration::from_secs_f64((due - AHEAD).clamp(0.001, 0.02))));
+            // Paused, its time does not come closer.
+            let wait = if clock.rate > 0.0 { (due - AHEAD).clamp(0.001, 0.02) } else { 0.02 };
+            return Ok(Some(Duration::from_secs_f64(wait)));
         }
         let Some((buffer, _)) = self.held.take() else { return Ok(None) };
         // Some must pass, or a phone always late would show nothing.
@@ -649,7 +673,7 @@ fn show_on(inner: &Arc<Inner>, codec: &MediaCodec, id: u64, mut epoch: u64) -> R
         if flushed {
             on.flush()?;
         }
-        while on.feed(inner)? {}
+        while on.feed(inner, epoch)? {}
         on.next(inner)?;
         let wait = match on.show(inner)? {
             Some(wait) => wait,
@@ -861,7 +885,7 @@ impl Sound {
         self.ready.clear();
     }
 
-    fn decode(&mut self, inner: &Inner) -> Result<()> {
+    fn decode(&mut self, inner: &Inner, epoch: u64) -> Result<()> {
         let format = lock(&inner.state).audio_format;
         let Some(want) = format else { return Ok(()) };
         if self.codec.as_ref().is_none_or(|(_, f)| *f != want) {
@@ -881,7 +905,11 @@ impl Sound {
         while self.pcm.len() < (DECODED * 47.0) as usize {
             let Some(unit) = lock(&inner.state).audio.pop_front() else { break };
             if !put(codec, &unit.data, unit.pts)? {
-                lock(&inner.state).audio.push_front(unit);
+                let mut s = lock(&inner.state);
+                // Flushed since: it belongs to what was played before.
+                if s.epoch == epoch {
+                    s.audio.push_front(unit);
+                }
                 break;
             }
         }
@@ -913,7 +941,7 @@ impl Sound {
     }
 
     /// Plays what is decoded, and tells the clock what is heard.
-    fn play(&mut self, env: &mut JNIEnv<'_>, inner: &Inner) -> Result<()> {
+    fn play(&mut self, env: &mut JNIEnv<'_>, inner: &Inner, epoch: u64) -> Result<()> {
         let (clock, volume, video_end, waiting) = {
             let s = lock(&inner.state);
             (s.clock, if s.muted { 0.0 } else { s.volume }, s.video.end(), s.audio.len())
@@ -976,7 +1004,7 @@ impl Sound {
         {
             self.measured = now;
             let mut s = lock(&inner.state);
-            if s.clock.rate > 0.0 {
+            if s.clock.rate > 0.0 && s.epoch == epoch {
                 let rate = s.clock.rate;
                 s.clock.follow(heard + seconds(now - at) * rate, now);
             }
@@ -1008,7 +1036,7 @@ fn sound_thread(inner: &Arc<Inner>) {
             if flushed {
                 sound.reset(env);
             }
-            Ok(sound.decode(inner).and_then(|()| sound.play(env, inner)))
+            Ok(sound.decode(inner, epoch).and_then(|()| sound.play(env, inner, epoch)))
         });
         if let Err(e) = done.map_err(text).and_then(|r| r) {
             // The next output starts from what is played then.

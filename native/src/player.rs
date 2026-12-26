@@ -1058,8 +1058,12 @@ impl NativeComponent for SbufPlayer {
 
     #[cfg(target_os = "android")]
     fn set_prop(&mut self, env: &mut nsh::jni::JNIEnv<'_>, name: &str, value: Option<&JsonValue>) {
-        if matches!(name, "paused" | "channel") {
-            self.host.playing(env, name == "channel" || value.and_then(JsonValue::as_bool) != Some(true));
+        let on = value.and_then(JsonValue::as_bool) == Some(true);
+        match name {
+            "channel" => self.host.playing(env, true),
+            "paused" => self.host.playing(env, !on),
+            "muted" => self.host.muted(env, on),
+            _ => {}
         }
         self.set(name, value);
     }
