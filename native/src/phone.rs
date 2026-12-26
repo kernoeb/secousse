@@ -158,6 +158,7 @@ impl Dock {
             .pan_values(None, Some(&self.drag))
             .pan_enabled(move || !off.get())
             .on_pan_start(move |_: &PanEvent| {
+                dismiss_keyboard();
                 self.start();
             })
             .on_pan_end(move |e: &PanEvent| self.drop(e.translation.y.0, if e.cancelled { 0.0 } else { e.velocity_y }))
@@ -278,6 +279,12 @@ pub fn root(ctx: Ctx) -> impl IntoElement {
     effect(move || {
         let _ = window();
         crate::android::turn(full.get(), over.get());
+    });
+    // Nothing to type in once the chat is gone, by Back too.
+    effect(move || {
+        if ctx.mini.get() {
+            dismiss_keyboard();
+        }
     });
     // Leaving the app while a stream plays keeps it over the others.
     effect(move || {
