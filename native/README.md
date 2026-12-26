@@ -80,5 +80,6 @@ export ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/<version>
 - `package-android.sh` only adds picture-in-picture to the manifest, which NSH has no setting for. A plain `nsh package` works too, without it.
 - Leaving the app while a stream plays keeps it in Android's small window (Android 12 and later). Dragged down, or with Back, the stream goes to a corner of the app over the lists.
 - The login opens in a browser and nothing else, as other apps take Twitch's links. Android gives the app no network behind the browser: the login is checked once the app is back.
-- Missing: a pause button in the small window, sound with the screen off, updates.
+- The chat's emotes are drawn by `src/emote_view.rs`, on one clock of 30 beats a second: Android's own moving pictures redraw the whole screen at its full speed.
+- Missing: updates, a signing key of our own, several streams on a tablet. The sound stops with the screen on purpose.
 - Android can open the app twice in one process: nothing may live in a `static` that belongs to one screen.
