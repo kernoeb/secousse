@@ -61,7 +61,8 @@ fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: Signal<bool>, title: 
         }
         view().flex_row().flex_wrap().gap(px(GAP)).children(list.iter().map(move |s| card(ctx, s, card_w)).collect::<Vec<_>>())
     });
-    scroll().flex_1().bg(c(BASE)).child(
+    // The chat's keyboard may still be closing: the first tap opens a stream.
+    scroll().keyboard_taps(KeyboardTaps::Handled).flex_1().bg(c(BASE)).child(
         view()
             .p(px(PADDING))
             .child(

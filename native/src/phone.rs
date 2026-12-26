@@ -398,6 +398,8 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
     let (part, shrunk) = (dock.part(), dock.shrunk());
     let faded = part.interpolate(&[0.0, 0.8], &[1.0, 0.0]);
     let gone = computed(move || mini.get() && !dock.moving.get());
+    // While these two fade, a tap is already for the list under them.
+    let through = |s: nsh_core::element::StyleRefinement| s.pointer_events(PointerEvents::None);
     let top = move || if over.get() { px(0.0) } else { safe_area().top };
     let video_h = move || {
         let w = window();
@@ -408,7 +410,7 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
         // Hides the lists while the stream is open, and fades with the chat.
-        .child(view().absolute().inset(px(0.0)).bg(c(BASE)).bind_opacity(&faded).style_when(move || gone.get(), Styled::hidden))
+        .child(view().absolute().inset(px(0.0)).bg(c(BASE)).bind_opacity(&faded).style_when(move || mini.get(), through).style_when(move || gone.get(), Styled::hidden))
         // Kept while the video is alone: the chat goes on where it was.
         .child(
             view()
@@ -417,6 +419,7 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
                 .right(px(0.0))
                 .bottom(px(0.0))
                 .top(move || px(top().0 + video_h().0))
+                .style_when(move || mini.get(), through)
                 .style_when(move || over.get() || gone.get(), Styled::hidden)
                 .bind_opacity(&faded)
                 .bind_translate_y(&part.mul(&dock.down))
