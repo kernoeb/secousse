@@ -108,6 +108,12 @@ impl Dock {
         self.drag.div(&self.down).interpolate(&[0.0, 1.0], &[0.0, 1.0])
     }
 
+    /// How much of its shrinking is done: ahead of the way down, so that the
+    /// finger sees it, and little is left once it lets go.
+    fn shrunk(self) -> AnimatedNode {
+        self.part().interpolate(&[0.0, 0.3, 0.6, 1.0], &[0.0, 0.5, 0.85, 1.0])
+    }
+
     /// Springs to where `mini` says, from the speed the finger left it at.
     fn settle(self, speed: Option<f32>) {
         let to = if self.ctx.mini.get_untracked() { corner().down } else { 0.0 };
@@ -335,7 +341,7 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
         open_button: None,
     };
     let login = channel.to_owned();
-    let part = dock.part();
+    let (part, shrunk) = (dock.part(), dock.shrunk());
     let faded = part.interpolate(&[0.0, 0.8], &[1.0, 0.0]);
     let gone = computed(move || mini.get() && !dock.moving.get());
     let top = move || if over.get() { px(0.0) } else { safe_area().top };
@@ -376,9 +382,9 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
                 .test_id("video-box")
                 .bg(c(0))
                 .transform_origin(nsh_core::TransformOrigin { x: px(0.0).into(), y: px(0.0).into(), z: Points(0.0) })
-                .bind_translate_x(&part.mul(&dock.right).add(&dock.slide))
+                .bind_translate_x(&shrunk.mul(&dock.right).add(&dock.slide))
                 .bind_translate_y(&part.mul(&dock.down))
-                .bind_scale(&part.mul(&dock.shrink).add(1.0))
+                .bind_scale(&shrunk.mul(&dock.shrink).add(1.0))
                 .child(player)
                 .child(dynamic(move || (mini.get() && !floating()).then(|| dock.cover()))),
         )

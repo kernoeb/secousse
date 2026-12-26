@@ -355,26 +355,20 @@ fn right(ctx: Ctx) -> View {
     view().flex_row().items_center().gap(px(12.0)).child(language_menu(ctx)).child(account(ctx))
 }
 
-/// The login or logout button, and who is logged in.
+/// The login button, or the picture of who is logged in, which opens a menu.
 pub fn account(ctx: Ctx) -> View {
     let me = ctx.me;
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(12.0))
-        .child(dynamic(move || {
-            if me.with(Option::is_some) {
+    view().flex_row().items_center().gap(px(12.0)).child(dynamic(move || {
+        if let Some(m) = me.get() {
+            return account_menu(ctx, m);
+        }
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .child(
                 view()
-                    .px(px(12.0))
-                    .py(px(4.0))
-                    .rounded(px(6.0))
-                    .bg(c(ELEVATED))
-                    .hover(|s| s.bg(c(HOVER)))
-                    .cursor(Cursor::Pointer)
-                    .on_press(move || ctx.logout())
-                    .child(tl("nav.logout", 14.0, WHITE).font_weight(FontWeight::SEMIBOLD))
-            } else {
-                view()
+                    .test_id("login")
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
@@ -386,21 +380,66 @@ pub fn account(ctx: Ctx) -> View {
                     .cursor(Cursor::Pointer)
                     .on_press(move || ctx.login())
                     .child(lucide(Lucide::LogIn, 16.0, WHITE))
-                    .child(tl("nav.login", 14.0, WHITE).font_weight(FontWeight::SEMIBOLD))
-            }
-        }))
-        .child(dynamic(move || match me.get() {
-            Some(m) if !m.avatar.is_empty() => avatar(m.avatar, 32.0).border_1().border_color(c(BORDER)),
-            _ => view()
-                .size(px(32.0))
-                .rounded(px(16.0))
-                .items_center()
-                .justify_center()
-                .bg(c(ELEVATED))
-                .border_1()
-                .border_color(c(BORDER))
-                .child(lucide(Lucide::User, 20.0, FG).opacity(0.5)),
-        }))
+                    .child(tl("nav.login", 14.0, WHITE).font_weight(FontWeight::SEMIBOLD)),
+            )
+            .child(picture(""))
+    }))
+}
+
+/// A user's picture, or a plain figure without one.
+fn picture(url: &str) -> View {
+    if !url.is_empty() {
+        return avatar(url, 32.0).border_1().border_color(c(BORDER));
+    }
+    view()
+        .size(px(32.0))
+        .rounded(px(16.0))
+        .items_center()
+        .justify_center()
+        .bg(c(ELEVATED))
+        .border_1()
+        .border_color(c(BORDER))
+        .child(lucide(Lucide::User, 20.0, FG).opacity(0.5))
+}
+
+fn account_menu(ctx: Ctx, me: model::Me) -> View {
+    let open = signal(false);
+    let anchor = element_ref();
+    let button = view()
+        .test_id("account")
+        .element_ref(&anchor)
+        .cursor(Cursor::Pointer)
+        .on_press(move || open.update(|o| *o = !*o))
+        .child(picture(&me.avatar));
+    view().child(button).child(dynamic(move || {
+        open.get().then(|| {
+            choices(anchor, open, view()
+                .child(
+                    label(me.display_name.clone(), 14.0, FG)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .px(px(12.0))
+                        .py(px(6.0)),
+                )
+                .child(
+                    view()
+                        .test_id("logout")
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .cursor(Cursor::Pointer)
+                        .hover(|s| s.bg(c(HOVER)))
+                        .on_press(move || {
+                            open.set(false);
+                            ctx.logout();
+                        })
+                        .child(lucide(Lucide::LogOut, 14.0, MUTED))
+                        .child(tl("nav.logout", 14.0, FG)),
+                ))
+        })
+    }))
 }
 
 fn language_menu(ctx: Ctx) -> View {
@@ -445,24 +484,18 @@ fn language_menu(ctx: Ctx) -> View {
         .child(icon(Lucide::Languages, 16.0, c(MUTED)).text_color(move || c(if hovered.get() { WHITE } else { MUTED })));
     view().child(button).child(dynamic(move || {
             open.get().then(|| {
-                overlay()
-                    .anchor(&anchor)
-                    .placement(Placement::Bottom)
-                    .align(Align::End)
-                    .offset(px(4.0))
-                    .on_press_outside(move |_: &Point<Points>| open.set(false))
-                    .child(
-                        view()
-                            .min_w(px(180.0))
-                            .py(px(4.0))
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(c(BORDER))
-                            .bg(c(ELEVATED))
-                            .shadow_lg()
-                            .child(item(None))
-                            .children(crate::i18n::LANGS.map(|l| item(Some(l)))),
-                    )
+                choices(anchor, open, view().child(item(None)).children(crate::i18n::LANGS.map(|l| item(Some(l)))))
             })
         }))
+}
+
+/// A list of choices under the button that opens it.
+fn choices(anchor: ElementRef, open: Signal<bool>, items: View) -> impl IntoElement {
+    overlay()
+        .anchor(&anchor)
+        .placement(Placement::Bottom)
+        .align(Align::End)
+        .offset(px(4.0))
+        .on_press_outside(move |_: &Point<Points>| open.set(false))
+        .child(items.min_w(px(180.0)).py(px(4.0)).rounded(px(6.0)).border_1().border_color(c(BORDER)).bg(c(ELEVATED)).shadow_lg())
 }
