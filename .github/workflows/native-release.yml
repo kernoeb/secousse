@@ -180,7 +180,8 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           NATIVE_SECRET: ${{ github.ref_type == 'tag' && secrets.NATIVE_UPDATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || 'test' }}
+          # Empty for the real key, so no default here: it would replace it.
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           keys=$(mktemp -d)
           trap 'rm -r "$keys"' EXIT
@@ -194,6 +195,7 @@ jobs:
             jq --arg k "$(cat "$keys/native.pub")" '.updater.publicKey = $k' native/nsh.json > new.json && mv new.json native/nsh.json
             bunx @tauri-apps/cli@2.12.4 signer generate --ci -p test -w "$keys/tauri.key" > /dev/null
             TAURI_SIGNING_PRIVATE_KEY=$(cat "$keys/tauri.key"); export TAURI_SIGNING_PRIVATE_KEY
+            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test
             TAURI_PUBLIC_KEY=$(cat "$keys/tauri.key.pub"); export TAURI_PUBLIC_KEY
           fi
           native/tools/release-files.sh files "native-v$VERSION" "$LAST_TAURI"
