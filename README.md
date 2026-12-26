@@ -56,7 +56,6 @@ cargo run --release
 |---|---|
 | `native/src` | the interface and the video player |
 | `native/core` | Twitch, chat, emotes and login, without any interface |
-| `src`, `src-tauri` | the earlier Tauri version |
 
 Tests, logs and releases are explained in [`native/README.md`](native/README.md).
 
