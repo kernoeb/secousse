@@ -1000,8 +1000,7 @@ pub fn fill(ctx: Ctx, hub: Hub, source: Source) -> View {
         .flex_1()
         .min_h(px(0.0))
         .relative()
-        .child(messages(p))
-        .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
+        .child(feed(p))
         .child(composer(p))
 }
 
@@ -1039,8 +1038,7 @@ pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
                             .flex_1()
                             .relative()
                             .child(header(shown))
-                            .child(messages(p))
-                            .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
+                            .child(feed(p))
                             .child(composer(p))
                     })
                 })),
@@ -1104,6 +1102,17 @@ fn header(shown: Shown) -> View {
                 .font_weight(FontWeight::BOLD),
         )
         .child(view().p(px(6.0)).opacity(0.8).child(lucide(Lucide::User, 16.0, FG)))
+}
+
+/// The messages, and the button back to the last one: over them, so that it
+/// stays just above the field however tall that is.
+fn feed(p: Panel) -> View {
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
+        .child(messages(p))
+        .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
 }
 
 fn messages(p: Panel) -> AnyElement {
@@ -1326,7 +1335,7 @@ fn scroll_button(p: Panel) -> View {
         .absolute()
         .left(px(0.0))
         .right(px(0.0))
-        .bottom(px(144.0))
+        .bottom(px(12.0))
         .flex_row()
         .justify_center()
         .pointer_events(PointerEvents::BoxNone)
