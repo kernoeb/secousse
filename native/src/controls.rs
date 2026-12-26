@@ -165,7 +165,12 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
     let ch = channel.to_owned();
     view().flex_1().min_h(px(0.0)).min_w(px(0.0)).bg(c(0)).child(dynamic(move || {
         if offline.get() {
-            offline_view(ctx, &ch).into_element()
+            let page = offline_view(ctx, &ch);
+            match &phone {
+                Some(p) => (p.drag)(page),
+                None => page,
+            }
+            .into_element()
         } else {
             live_view(ctx, &ch, s, force, compact, fullscreen, rewind, focus.clone(), phone.clone()).into_element()
         }
@@ -320,9 +325,10 @@ fn live_view(
             if !s.loading.get() {
                 return None;
             }
-            let v = view().absolute().inset(px(0.0)).items_center().justify_center();
+            // The video under it still takes the clicks and the drags.
+            let v = view().absolute().inset(px(0.0)).items_center().justify_center().pointer_events(PointerEvents::None);
             Some(if s.shown_frame.get() {
-                v.pointer_events(PointerEvents::None).child(lucide(Lucide::LoaderCircle, 40.0, TWITCH).animate_spin())
+                v.child(lucide(Lucide::LoaderCircle, 40.0, TWITCH).animate_spin())
             } else {
                 v.bg(ca(0, 0.5))
                     .gap(px(12.0))
