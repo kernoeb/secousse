@@ -1,68 +1,95 @@
-# Secousse
+<p align="center">
+  <img src="native/assets/icon-macos.png" width="128" height="128" alt="Secousse icon">
+</p>
 
-An open-source alternative Twitch desktop client for macOS, Windows and Linux. It is a native app written in Rust with [NSH](https://nsh.dev), with no web view.
+<h1 align="center">Secousse</h1>
 
-*Secousse* is French for "twitch" (as in a sudden movement).
+<p align="center">A native Twitch client for macOS, Windows and Linux.</p>
 
-![Secousse Screenshot](screenshot.png)
+<p align="center">
+  <a href="https://github.com/kernoeb/secousse/releases/latest"><img src="https://img.shields.io/github/v/release/kernoeb/secousse" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platform: macOS, Windows and Linux">
+  <img src="https://img.shields.io/badge/built%20with-Rust-orange?logo=rust" alt="Built with Rust">
+  <img src="https://img.shields.io/badge/built%20with-NSH-6f42c1" alt="Built with NSH">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a>
+</p>
 
-## Download
+<p align="center">
+  <img src="docs/screenshot.jpg" alt="Secousse playing a live: the followed channels on the left, the video in the middle and the chat on the right" width="900">
+</p>
 
-Get the latest version from the [releases page](https://github.com/kernoeb/secousse/releases/latest).
-
-| System | File | Needs |
-|---|---|---|
-| macOS | `.dmg` | macOS 14 or later, Apple Silicon |
-| Windows | `-setup.exe` | Windows 10 or 11, 64-bit |
-| Linux | `.deb` | Ubuntu 24.04 or later, or another system with GTK 4.14 and GStreamer 1.24 |
-
-- **macOS:** the app is not notarized. If macOS blocks it, open System Settings > Privacy & Security and click Open Anyway.
-- **Windows:** the installer is not signed. If SmartScreen appears, click More info, then Run anyway.
-- **Linux:** install it with `sudo apt install ./<file>.deb`. This version is new and does not update itself yet.
-
-### The earlier version
-
-Up to 0.4.5, Secousse was built with Tauri. On macOS 14 or later with Apple Silicon, and on Windows with the `-setup.exe` version, it updates itself to the native app and keeps your login.
-
-On an Intel Mac, an older macOS, or a Linux without the `.deb`, keep using [version 0.4.5](https://github.com/kernoeb/secousse/releases/tag/v0.4.5).
+*Secousse* is French for "twitch", as in a sudden movement. It plays lives with your system's own video player, with no web browser inside.
 
 ## Features
 
-- **Live streams:** about 1 second behind live, with a choice of quality
-- **Rewind:** go back in a live when the channel keeps its past broadcasts
-- **Grid:** up to 4 streams at once, with the sound of the one you select
-- **Pop-out windows:** move a stream to its own window, with its chat
-- **Chat:** emotes from Twitch, 7TV, BTTV and FFZ, badges and replies
-- **Login:** see the channels you follow and write in the chat
-- **Browse and search:** find top live streams and channels
-- **Languages:** English, French and Spanish
+- **Close to live**: about 1 second behind, with the quality adapted to your connection or picked by you
+- **Rewind**: go back in a live when the channel keeps its past broadcasts
+- **Grid**: up to 4 streams at once, with the sound of the one you select
+- **Pop-out windows**: a stream in its own window, with its chat
+- **Chat**: emotes from Twitch, 7TV, BTTV and FFZ, badges and replies
+- **Your channels**: log in to see who is live among the channels you follow, and to write in the chat
+- **English, French and Spanish**
 
-## How it works
+<p align="center">
+  <img src="docs/screenshot-grid.jpg" alt="Secousse playing four lives in a grid, with the chat of the selected one" width="900">
+</p>
 
-- **Video:** our own MPEG-TS and fMP4 demuxer feeds the system's player: AVFoundation on macOS, `MediaPlayer` on Windows, GStreamer on Linux
-- **Chat:** Twitch's IRC over a WebSocket
-- **Data:** Twitch GQL for public data, the Helix API once you are logged in
+## Performance
 
-## Development
+| What | Result |
+|---|---|
+| Behind the live, 1 stream | 0.8 to 1.1 s |
+| Memory, 1 stream | about 130 MB, stable over 2 hours |
+| Processor, 1 stream | about 1 to 2 % |
+| Processor, 4 streams | about 8 % |
 
-You need [Rust](https://rustup.rs/). On Linux, install the packages listed in [`native/README.md`](native/README.md) first.
+Memory and processor were measured on a Windows 11 PC with an Intel UHD 630, where the graphics card decodes the video. These are single runs, not a lab benchmark.
 
-```bash
+## Install
+
+Download the latest version from [Releases](https://github.com/kernoeb/secousse/releases/latest).
+
+| System | File | Needs |
+|---|---|---|
+| macOS | `.dmg` | Apple silicon, macOS 14 or later |
+| Windows | `-setup.exe` | Windows 10 or 11, 64-bit |
+| Linux | `.deb` | Ubuntu 24.04 or later, or another system with GTK 4.14 and GStreamer 1.24 |
+
+**macOS:** the app is not notarised by Apple, so macOS blocks a downloaded copy. Move it to Applications, then run this once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Secousse.app
+```
+
+**Windows:** the installer is not signed. If SmartScreen appears, click More info, then Run anyway.
+
+**Linux:** install it with `sudo apt install ./<file>.deb`, which also installs what it needs.
+
+The app updates itself on macOS and Windows. On Linux, install the new `.deb` to update it.
+
+### Coming from version 0.4
+
+Secousse was built with Tauri up to 0.4.5. On Windows (`-setup.exe`) and on Apple silicon Macs with macOS 14 or later, that version updates itself to this one and keeps your login.
+
+On an Intel Mac, an older macOS or another Linux, [version 0.4.5](https://github.com/kernoeb/secousse/releases/tag/v0.4.5) is the last one. Its code is at the tag [`v0.4.5`](https://github.com/kernoeb/secousse/tree/v0.4.5).
+
+## Build from source
+
+You need [Rust](https://rustup.rs/). On Linux, first install the packages listed in [`native/README.md`](native/README.md).
+
+```sh
 cd native
 cargo run --release
 ```
 
-| Folder | What it holds |
-|---|---|
-| `native/src` | the interface and the video player |
-| `native/core` | Twitch, chat, emotes and login, without any interface |
+[`native/README.md`](native/README.md) also explains the tests, the logs and the releases.
 
-Tests, logs and releases are explained in [`native/README.md`](native/README.md).
+## Thanks
 
-## Acknowledgments
+Secousse is inspired by [Xtra](https://github.com/crackededed/Xtra), an excellent open-source Twitch client for Android.
 
-This project is inspired by [Xtra](https://github.com/crackededed/Xtra), an excellent open-source Twitch client for Android. Thank you to the Xtra team for their work!
+## Licence
 
-## License
+Secousse is under the [MIT licence](LICENSE).
 
-MIT
+It is an unofficial project, not made, endorsed or supported by Twitch. Twitch is a trademark of its owner.
