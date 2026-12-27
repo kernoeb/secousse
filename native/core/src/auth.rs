@@ -17,6 +17,7 @@ pub fn open_store() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 const ACCOUNT: &str = "twitch";
 /// Registered as the redirect URI of Secousse's Twitch app.
 const REDIRECT: &str = "http://localhost:17563";
@@ -31,6 +32,7 @@ const SCOPES: &[&str] = &[
 
 /// None without a keychain, as on a Linux desktop with no Secret Service:
 /// the login then lasts until the app quits.
+#[cfg(not(target_os = "macos"))]
 fn entry() -> Option<keyring::Entry> {
     keyring::Entry::new(APP_ID, ACCOUNT)
         .inspect_err(|_| log::warn!("no keychain here: the login is not kept (Linux needs a Secret Service, such as gnome-keyring)"))
@@ -43,23 +45,42 @@ pub fn stored_token() -> Option<String> {
     if crate::scratch_profile() {
         return None;
     }
-    let entry = entry()?;
-    match entry.get_password() {
-        Ok(t) if !t.is_empty() => Some(t),
-        Ok(_) | Err(keyring::Error::NoEntry) => None,
-        Err(e) => {
-            // Only the platform's error: never the stored bytes.
-            log::warn!("cannot read the login from the keychain: {}", short(&e));
-            None
-        }
-    }
+    // Only the platform's error: never the stored bytes.
+    read_login().inspect_err(|e| log::warn!("cannot read the login from the keychain: {e}")).ok().flatten()
 }
 
 pub fn store_token(token: Option<&str>) {
     if crate::scratch_profile() {
         return;
     }
-    let Some(entry) = entry() else { return };
+    if let Err(e) = write_login(token) {
+        log::warn!("cannot write the login to the keychain: {e}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_login() -> Result<Option<String>, String> {
+    crate::mac_login::read(APP_ID)
+}
+
+#[cfg(target_os = "macos")]
+fn write_login(token: Option<&str>) -> Result<(), String> {
+    token.map_or_else(|| crate::mac_login::delete(APP_ID), |t| crate::mac_login::write(APP_ID, t))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_login() -> Result<Option<String>, &'static str> {
+    let Some(entry) = entry() else { return Ok(None) };
+    match entry.get_password() {
+        Ok(t) => Ok(Some(t).filter(|t| !t.is_empty())),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(short(&e)),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn write_login(token: Option<&str>) -> Result<(), &'static str> {
+    let Some(entry) = entry() else { return Ok(()) };
     let done = match token {
         Some(t) => entry.set_password(t),
         None => match entry.delete_credential() {
@@ -67,11 +88,10 @@ pub fn store_token(token: Option<&str>) {
             other => other,
         },
     };
-    if let Err(e) = done {
-        log::warn!("cannot write the login to the keychain: {}", short(&e));
-    }
+    done.map_err(|e| short(&e))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn short(e: &keyring::Error) -> &'static str {
     match e {
         keyring::Error::PlatformFailure(_) => "platform failure",

@@ -16,7 +16,7 @@ App identifier: `com.kernoeb.secousse`, shared with the earlier Tauri app: chang
 
 ## Credentials
 
-The OAuth token lives in the Keychain, Windows' credential manager or the desktop's Secret Service. `settings.bin` is the Tauri app's plaintext file: the token is taken out of it at the first start. Never log the token or `device_id`.
+The OAuth token lives in the Keychain (through `/usr/bin/security`: an entry of our own would ask for the password after each update, whatever the certificate), Windows' credential manager or the desktop's Secret Service. `settings.bin` is the Tauri app's plaintext file: the token is taken out of it at the first start. Never log the token or `device_id`.
 
 ## Twitch API limits
 

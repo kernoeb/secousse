@@ -6,6 +6,8 @@
 pub mod auth;
 pub mod chat;
 pub mod emotes;
+#[cfg(target_os = "macos")]
+mod mac_login;
 pub mod migrate;
 pub mod model;
 pub mod pictures;

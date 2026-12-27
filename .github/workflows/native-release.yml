@@ -53,7 +53,7 @@ jobs:
   macos:
     needs: version
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
