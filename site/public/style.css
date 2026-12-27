@@ -23,9 +23,9 @@ p{max-width:60ch;text-wrap:pretty}
 .intro{display:flex;flex-wrap:wrap;gap:2rem 4rem;justify-content:space-between;align-items:flex-start;padding-block:1rem clamp(2.5rem,5vw,4rem)}
 .lead{font-size:clamp(1.25rem,2.1vw,1.6rem);line-height:1.4;max-width:30ch;flex:1 1 20rem}
 .get p{font-size:1rem;margin-top:.8rem;max-width:34ch;color:#fffd}
-.button{display:inline-block;background:#fff;color:var(--deep);font:800 1.2rem/1 Anybody,system-ui,sans-serif;padding:1.15rem 1.6rem;border-radius:.7rem;text-decoration:none}
-.icon{width:1.2em;height:1.2em;fill:currentColor;flex:none}
-.icon-android{translate:0 -12%}
+.button{display:inline-block;background:#fff;color:var(--deep);font:800 1.2rem/1 Anybody,system-ui,sans-serif;padding:calc(1.15rem + .12em) 1.6rem 1.15rem;border-radius:.7rem;text-decoration:none}
+/* The font's capitals sit .06em above the middle of their line. */
+.icon{width:1.2em;height:1.2em;fill:currentColor;flex:none;translate:0 -.06em}
 .button:has(.icon),.systems h3{display:inline-flex;align-items:center;justify-content:center;gap:.55em}
 .button:hover{background:var(--lilac)}
 .window{border-radius:clamp(6px,1.1vw,12px);box-shadow:0 2rem 5rem #0f0a3599}
@@ -42,17 +42,20 @@ main .android{margin-top:clamp(4rem,9vw,7.5rem);padding:0;background:var(--viole
 .android .wrap{display:grid;grid-template-columns:1.25fr 1fr;gap:4rem;align-items:center}
 .android p{font-size:1.25rem;margin-top:1.2rem;max-width:42ch}
 .android .phone{width:min(100%,330px);justify-self:center;margin-block:4rem -9rem}
-.systems{display:grid;grid-template-columns:repeat(2,1fr);gap:3rem 4rem;margin-top:2.5rem}
-.systems article{display:flex;flex-direction:column;gap:.7rem;align-items:flex-start;min-width:0}
+.systems{display:grid;grid-template-columns:repeat(2,1fr);gap:1.25rem;margin-top:2.5rem}
+.systems article{display:flex;flex-direction:column;gap:.7rem;align-items:flex-start;min-width:0;padding:1.7rem 1.8rem 1.8rem;background:#2b2170;border-radius:1rem}
 .systems p+p{color:var(--lilac)}
-.systems a{font-weight:700;margin-top:.3rem}
+.systems a{margin-top:auto;padding:.7rem 1.1rem;border-radius:.55rem;background:#43359a;font-weight:700;text-decoration:none}
+.systems a:hover{background:#5747bb}
+.systems :is(p,pre):has(+a){margin-bottom:.6rem}
 
 /* system.js names the visitor's system on <html> before the first paint. */
 .for{display:none}
 html:not([data-system]) .for-any,html[data-system=mac] .for-mac,html[data-system=windows] .for-windows,html[data-system=android] .for-android,html[data-system=linux] .for-linux{display:block}
 html[data-system=mac] #mac,html[data-system=windows] #windows,html[data-system=android] #android,html[data-system=linux] #linux{order:-1}
 
-pre{max-width:100%;overflow-x:auto;background:#120d38;border-radius:.4rem;padding:.8rem 1rem;font-size:.86rem}
+pre{width:100%;white-space:pre-wrap;background:#120d38;border-radius:.4rem;padding:.8rem 1rem;font-size:.82rem}
+pre code{font-size:1em}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em}
 .older{margin-top:3rem;color:var(--lilac)}
 footer{padding-block:5rem 3rem;font-size:1rem;color:var(--lilac)}

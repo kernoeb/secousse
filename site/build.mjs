@@ -8,8 +8,9 @@ const repo = 'https://github.com/kernoeb/secousse'
 const latest = `${repo}/releases/latest`
 const systems = { mac: 'macOS', windows: 'Windows', android: 'Android', linux: 'Linux' }
 const trace = readFileSync(here('trace.svg'), 'utf8').trim()
-// Material Design Icons (Apache 2.0).
-const icon = (id) => `<svg class="icon icon-${id}" viewBox="0 0 24 24" aria-hidden="true"><path d="${readFileSync(here(`icons/${id}.svg`), 'utf8').match(/ d="([^"]+)"/)[1]}"/></svg>`
+// Material Design Icons (Apache 2.0), each moved so that it looks centred.
+const boxes = { mac: '0 .8 24 24', windows: '-.5 .5 24 24', android: '0 1.2 24 24', linux: '0 0 24 24' }
+const icon = (id) => `<svg class="icon" viewBox="${boxes[id]}" aria-hidden="true"><path d="${readFileSync(here(`icons/${id}.svg`), 'utf8').match(/ d="([^"]+)"/)[1]}"/></svg>`
 const word = [...'Secousse'].map((c, i) => `<span style="--i:${i}">${c}</span>`).join('')
 const sizes = '(max-width: 1200px) 92vw, 1120px'
 const languages = Object.keys(texts)
@@ -85,7 +86,7 @@ ${t.facts.map(([title, text]) => `    <div><h3>${title}</h3><p>${text}</p></div>
   <section class="wrap install" id="install">
     <h2>${t.install}</h2>
     <div class="systems">
-      <article id="mac"><h3>${icon('mac')}macOS</h3><p>${t.mac[0]}</p><p>${t.mac[1]}</p><pre tabindex="0"><code>/usr/bin/xattr -dr com.apple.quarantine /Applications/Secousse.app</code></pre><a data-file="mac" href="${latest}">${t.downloadFor} macOS</a></article>
+      <article id="mac"><h3>${icon('mac')}macOS</h3><p>${t.mac[0]}</p><p>${t.mac[1]}</p><pre><code>/usr/bin/xattr -dr com.apple.quarantine /Applications/Secousse.app</code></pre><a data-file="mac" href="${latest}">${t.downloadFor} macOS</a></article>
       <article id="windows"><h3>${icon('windows')}Windows</h3><p>${t.windows[0]}</p><p>${t.windows[1]}</p><a data-file="windows" href="${latest}">${t.downloadFor} Windows</a></article>
       <article id="android"><h3>${icon('android')}Android</h3><p>${t.droid[0]}</p><p>${t.droid[1]}</p><a data-file="android" href="${latest}">${t.downloadFor} Android</a></article>
       <article id="linux"><h3>${icon('linux')}Linux</h3><p>${t.linux[0]}</p><p>${t.linux[1]} <code>sudo apt install ./&lt;${t.linux[2]}&gt;.deb</code></p><a data-file="linux" href="${latest}">${t.downloadFor} Linux</a></article>
