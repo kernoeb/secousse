@@ -15,7 +15,7 @@ export const texts = {
     grid: ['Watch several streams at once', 'Up to four streams side by side, with the sound and chat of the one you select. You can also open more streams in new windows.'],
     gridAlt: 'Four streams in a grid, with the chat of the selected one',
     facts: [
-      ['About 1 second behind live', 'The quality is automatic, or you choose it, up to 1080p.'],
+      ['About 1 second behind live', 'Video up to 1080p, with a quality that suits your connection.'],
       ['Rewind', 'Watch a moment of the stream again, if the channel has VODs turned on.'],
       ['Every emote', 'Twitch, 7TV, BTTV and FFZ, with no extension to install.'],
       ['Your channels', 'Log in with your Twitch account to see who is live and write in the chat.'],
@@ -49,7 +49,7 @@ export const texts = {
     grid: ['Plusieurs lives en même temps', 'Jusqu’à quatre lives côte à côte, avec le son et le chat du live sélectionné. Vous pouvez également ouvrir d’autres lives dans de nouvelles fenêtres.'],
     gridAlt: 'Quatre lives dans la grille, avec le chat du live sélectionné',
     facts: [
-      ['Environ 1 seconde de décalage', 'La qualité est automatique ou au choix, jusqu’en 1080p.'],
+      ['Environ 1 seconde de décalage', 'Vidéo jusqu’en 1080p, avec une qualité adaptée à votre connexion.'],
       ['Retour en arrière', 'Disponible pendant le live, si les VOD sont activées sur la chaîne.'],
       ['Toutes les emotes', 'Twitch, 7TV, BTTV et FFZ, sans extension à installer.'],
       ['Vos chaînes suivies', 'Connectez-vous avec votre compte Twitch pour voir qui est en live et écrire dans le chat.'],
@@ -83,7 +83,7 @@ export const texts = {
     grid: ['Varios directos a la vez', 'Hasta cuatro directos uno al lado del otro, con el sonido y el chat del que selecciones. También puedes abrir más directos en ventanas nuevas.'],
     gridAlt: 'Cuatro directos en la cuadrícula, con el chat del seleccionado',
     facts: [
-      ['Alrededor de 1 segundo de diferencia', 'La calidad es automática o la eliges tú, hasta 1080p.'],
+      ['Alrededor de 1 segundo de diferencia', 'Vídeo hasta 1080p, con una calidad adaptada a tu conexión.'],
       ['Volver atrás', 'Puedes volver a ver un momento del directo si el canal tiene los VOD activados.'],
       ['Todos los emotes', 'Twitch, 7TV, BTTV y FFZ, sin instalar ninguna extensión.'],
       ['Tus canales seguidos', 'Inicia sesión con tu cuenta de Twitch para ver quién está en directo y escribir en el chat.'],
