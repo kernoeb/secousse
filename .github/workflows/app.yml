@@ -275,19 +275,19 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: Secousse-setup.exe
-          path: site
+          path: feed
           skip-decompress: true
       - name: The update
         run: |
-          Get-ChildItem site, tauri | Select-Object Name, Length
+          Get-ChildItem feed, tauri | Select-Object Name, Length
           $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Select-Object -Last 2 }
-          & $nsis /V2 "/DSETUP=$PWD\site\Secousse-setup.exe" "/DOUT=$PWD\site\update.exe" app\tools\migrate.nsi
+          & $nsis /V2 "/DSETUP=$PWD\feed\Secousse-setup.exe" "/DOUT=$PWD\feed\update.exe" app\tools\migrate.nsi
           & $nsis /V2 "/DSETUP=$env:SystemRoot\System32\where.exe" "/DOUT=$PWD\broken.exe" app\tools\migrate.nsi
-          bunx @tauri-apps/cli@2.12.4 signer sign -f tauri\test.key -p test site\update.exe | Out-Null
-          @{ version = '9.0.0'; platforms = @{ 'windows-x86_64-nsis' = @{ url = 'http://localhost:8123/update.exe'; signature = (Get-Content -Raw site\update.exe.sig).Trim() } } } |
-            ConvertTo-Json -Depth 5 | Set-Content site\latest.json
-          Get-ChildItem site | Select-Object Name, Length
+          bunx @tauri-apps/cli@2.12.4 signer sign -f tauri\test.key -p test feed\update.exe | Out-Null
+          @{ version = '9.0.0'; platforms = @{ 'windows-x86_64-nsis' = @{ url = 'http://localhost:8123/update.exe'; signature = (Get-Content -Raw feed\update.exe.sig).Trim() } } } |
+            ConvertTo-Json -Depth 5 | Set-Content feed\latest.json
+          Get-ChildItem feed | Select-Object Name, Length
       - name: Tauri to native
         run: |
           $old = "$env:LOCALAPPDATA\Secousse"
@@ -309,7 +309,7 @@ jobs:
           Check "a broken update says so ($($p.ExitCode))" ($p.ExitCode -eq 3)
           Check 'a broken update leaves the Tauri app' ((Test-Path "$old\Secousse.exe") -and (Test-Path "$list\Secousse") -and (Target "$pins\Secousse.lnk") -eq "$old\Secousse.exe")
 
-          $server = Start-Process python -ArgumentList '-m','http.server','8123','--directory','site' -PassThru -WindowStyle Hidden
+          $server = Start-Process python -ArgumentList '-m','http.server','8123','--directory','feed' -PassThru -WindowStyle Hidden
           $app = Start-Process "$old\Secousse.exe" -PassThru
           $logs = "$env:LOCALAPPDATA\com.kernoeb.secousse\logs"
           foreach ($i in 1..90) { Start-Sleep 1; if (Select-String -Quiet 'Update downloaded' "$logs\*.log") { break } }
@@ -381,7 +381,7 @@ jobs:
         env:
           APPLE_SIGNING_IDENTITY: "-"
         run: |
-          mkdir ../site
+          mkdir ../feed
           bun run tauri signer generate --ci -p test -w test.key > /dev/null
           jq -n --arg key "$(cat test.key.pub)" '{bundle: {createUpdaterArtifacts: false}, plugins: {updater: {
             pubkey: $key, endpoints: ["http://localhost:8123/latest.json"], dangerousInsecureTransportProtocol: true}}}' > test.json
@@ -390,10 +390,10 @@ jobs:
       - name: The update
         run: |
           (cd app && nsh package --target macos --arch arm64 --sign - -o ../out)
-          cp out/Secousse-*-macos-aarch64.tar.gz site/update.tar.gz
-          (cd tauri && bun run tauri signer sign -f test.key -p test ../site/update.tar.gz > /dev/null)
-          jq -n --arg s "$(cat site/update.tar.gz.sig)" '{version: "9.0.0", platforms: {"darwin-aarch64": {url: "http://localhost:8123/update.tar.gz", signature: $s}}}' > site/macos-native.json
-          ls -l site
+          cp out/Secousse-*-macos-aarch64.tar.gz feed/update.tar.gz
+          (cd tauri && bun run tauri signer sign -f test.key -p test ../feed/update.tar.gz > /dev/null)
+          jq -n --arg s "$(cat feed/update.tar.gz.sig)" '{version: "9.0.0", platforms: {"darwin-aarch64": {url: "http://localhost:8123/update.tar.gz", signature: $s}}}' > feed/macos-native.json
+          ls -l feed
       - name: Tauri to native
         run: |
           app=/Applications/Secousse.app; exe=$app/Contents/MacOS/Secousse
@@ -401,7 +401,7 @@ jobs:
           settings=~/Library/Application\ Support/com.kernoeb.secousse/settings.bin
           bad=0; check() { if eval "$2"; then echo "ok: $1"; else echo "::error::$1"; bad=1; fi; }
           version() { plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist; }
-          python3 -m http.server 8123 --directory site & server=$!
+          python3 -m http.server 8123 --directory feed & server=$!
           # The app looks once, as it starts.
           curl -sf --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://localhost:8123/macos-native.json
           echo "installed: $(version)"
