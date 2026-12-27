@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes a release's update files next to its downloads, and checks them.
 # Usage: tools/release-files.sh <folder of downloads> <tag> <last Tauri tag>
-# Needs `nsh` (run it from `native/`, with the release's version in `nsh.json`), `minisign`, `gh`, and:
+# Needs `nsh` (run it from `app/`, with the release's version in `nsh.json`), `minisign`, `gh`, and:
 #   NATIVE_KEY: the file of the native app's signing key
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: the Tauri app's
 #   TAURI_PUBLIC_KEY: only for tests, instead of the one in `tools/tauri.pub`

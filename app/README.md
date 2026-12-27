@@ -1,4 +1,4 @@
-# Secousse native
+# Secousse
 
 A native version of Secousse for macOS, Windows and Linux, built with [NSH](https://nsh.dev), with no web view. Our own MPEG-TS and fMP4 demuxer feeds the system's player: AVFoundation, Windows' `MediaPlayer`, or GStreamer.
 
@@ -23,11 +23,11 @@ The login is kept by the desktop's Secret Service (GNOME Keyring, KWallet). With
 
 ## Downloads
 
-A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `native/` or the workflow itself.
+A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `app/` or the workflow itself.
 
 ## Releases
 
-A `native-v1.2.3` tag builds version 1.2.3 and puts it in a **draft** release (`.github/workflows/native-release.yml`). The version comes from the tag and must be above the last Tauri one. Publishing the draft by hand is what updates people:
+A `v1.2.3` tag builds version 1.2.3 and puts it in a **draft** release (`.github/workflows/release.yml`). The version comes from the tag and must be above the last Tauri one. Publishing the draft by hand is what updates people:
 
 | File | Read by | Gives |
 |---|---|---|
