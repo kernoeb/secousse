@@ -15,6 +15,21 @@ const word = [...'Secousse'].map((c, i) => `<span style="--i:${i}">${c}</span>`)
 const sizes = '(max-width: 1200px) 92vw, 1120px'
 const languages = Object.keys(texts)
 
+const locales = { en: 'en_US', fr: 'fr_FR', es: 'es_ES' }
+const app = (lang, t) => ({
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Secousse',
+  description: t.description,
+  applicationCategory: 'MultimediaApplication',
+  operatingSystem: 'macOS, Windows, Linux, Android',
+  url: `${site}/${lang}/`,
+  image: `${site}/social-${lang}.jpg`,
+  downloadUrl: latest,
+  inLanguage: lang,
+  offers: { '@type': 'Offer', price: 0, priceCurrency: 'EUR' },
+})
+
 const page = (lang, t) => `<!doctype html>
 <html lang="${lang}">
 <head>
@@ -25,13 +40,22 @@ const page = (lang, t) => `<!doctype html>
 <link rel="canonical" href="${site}/${lang}/">
 ${languages.map((l) => `<link rel="alternate" hreflang="${l}" href="${site}/${l}/">`).join('\n')}
 <link rel="alternate" hreflang="x-default" href="${site}/">
-<meta property="og:title" content="Secousse">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Secousse">
+<meta property="og:locale" content="${locales[lang]}">
+${languages.filter((l) => l !== lang).map((l) => `<meta property="og:locale:alternate" content="${locales[l]}">`).join('\n')}
+<meta property="og:title" content="${t.title}">
 <meta property="og:description" content="${t.description}">
-<meta property="og:image" content="${site}/social-preview.jpg">
-<meta property="og:url" content="${site}/">
+<meta property="og:image" content="${site}/social-${lang}.jpg">
+<meta property="og:image:width" content="2560">
+<meta property="og:image:height" content="1280">
+<meta property="og:image:alt" content="${t.windowAlt}">
+<meta property="og:url" content="${site}/${lang}/">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#24306f">
-<link rel="icon" href="/icon.png">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/touch-icon.png">
+<script type="application/ld+json">${JSON.stringify(app(lang, t))}</script>
 <link rel="preload" href="/anybody.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/hanken.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
@@ -108,3 +132,12 @@ for (const lang of languages) {
   mkdirSync(here(`public/${lang}/`), { recursive: true })
   writeFileSync(here(`public/${lang}/index.html`), page(lang, texts[lang]))
 }
+
+const alternates = [...languages.map((l) => [l, `${site}/${l}/`]), ['x-default', `${site}/`]]
+  .map(([l, url]) => `    <xhtml:link rel="alternate" hreflang="${l}" href="${url}"/>`).join('\n')
+writeFileSync(here('public/sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+${languages.map((l) => `  <url>\n    <loc>${site}/${l}/</loc>\n${alternates}\n  </url>`).join('\n')}
+</urlset>
+`)
+writeFileSync(here('public/robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${site}/sitemap.xml\n`)
