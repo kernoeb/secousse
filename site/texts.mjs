@@ -12,7 +12,7 @@ export const texts = {
     others: 'Other systems and how to install',
     windowAlt: 'Secousse on a Mac: the followed channels on the left, a stream in the middle, its chat on the right',
     livesAlt: 'Secousse on a phone: the list of live channels, with a video playing in the corner',
-    grid: ['Watch four streams at once', 'Click a stream in the grid to get its sound and its chat. You can also open a stream in a new window.'],
+    grid: ['Watch four streams at once', 'Streams play side by side, with the sound and chat of the one you select. You can also open a stream in a new window.'],
     gridAlt: 'Four streams in a grid, with the chat of the selected one',
     facts: [
       ['About 1 second behind live', 'The quality is automatic, or you choose it, up to 1080p.'],
@@ -46,7 +46,7 @@ export const texts = {
     others: 'Autres systèmes et installation',
     windowAlt: 'Secousse sur un Mac, avec les chaînes suivies à gauche, un live au centre et le chat à droite',
     livesAlt: 'Secousse sur un téléphone, avec la liste des lives et une vidéo dans le coin de l’écran',
-    grid: ['Jusqu’à quatre lives en même temps', 'Cliquez sur un live de la grille pour avoir le son et le chat. Vous pouvez aussi ouvrir un live dans une nouvelle fenêtre.'],
+    grid: ['Jusqu’à quatre lives en même temps', 'Les lives sont affichés côte à côte, avec le son et le chat du live sélectionné. Vous pouvez aussi ouvrir un live dans une nouvelle fenêtre.'],
     gridAlt: 'Quatre lives dans la grille, avec le chat du live sélectionné',
     facts: [
       ['Environ 1 seconde de décalage', 'La qualité est automatique ou au choix, jusqu’en 1080p.'],
@@ -80,7 +80,7 @@ export const texts = {
     others: 'Otros sistemas e instalación',
     windowAlt: 'Secousse en un Mac, con los canales seguidos a la izquierda, un directo en el centro y el chat a la derecha',
     livesAlt: 'Secousse en un teléfono, con la lista de directos y un vídeo en la esquina',
-    grid: ['Hasta cuatro directos a la vez', 'Haz clic en un directo de la cuadrícula para tener su sonido y su chat. También puedes abrir un directo en una ventana nueva.'],
+    grid: ['Hasta cuatro directos a la vez', 'Los directos se ven uno al lado del otro, con el sonido y el chat del que selecciones. También puedes abrir un directo en una ventana nueva.'],
     gridAlt: 'Cuatro directos en la cuadrícula, con el chat del seleccionado',
     facts: [
       ['Alrededor de 1 segundo de diferencia', 'La calidad es automática o la eliges tú, hasta 1080p.'],
