@@ -4,11 +4,11 @@
 
 <h1 align="center">Secousse</h1>
 
-<p align="center">A native Twitch client for macOS, Windows and Linux.</p>
+<p align="center">A native Twitch client for macOS, Windows, Linux and Android.</p>
 
 <p align="center">
   <a href="https://github.com/kernoeb/secousse/releases/latest"><img src="https://img.shields.io/github/v/release/kernoeb/secousse" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey" alt="Platform: macOS, Windows and Linux">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-lightgrey" alt="Platform: macOS, Windows, Linux and Android">
   <img src="https://img.shields.io/badge/built%20with-Rust-orange?logo=rust" alt="Built with Rust">
   <img src="https://img.shields.io/badge/built%20with-NSH-6f42c1" alt="Built with NSH">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a>
@@ -29,6 +29,8 @@
 - **Chat**: emotes from Twitch, 7TV, BTTV and FFZ, badges and replies
 - **Your channels**: log in to see who is live among the channels you follow, and to write in the chat
 - **English, French and Spanish**
+
+**On Android**, one stream plays at a time, with its chat. Drag the video down to keep it in a corner while you browse, or leave the app to keep it in a small window over the others (Android 12 or later). There is no grid.
 
 <p align="center">
   <img src="docs/screenshot-grid.jpg" alt="Secousse playing four lives in a grid, with the chat of the selected one" width="900">
@@ -54,6 +56,7 @@ Download the latest version from [Releases](https://github.com/kernoeb/secousse/
 | macOS | `.dmg` | Apple silicon, macOS 14 or later |
 | Windows | `-setup.exe` | Windows 10 or 11, 64-bit |
 | Linux | `.deb` | Ubuntu 24.04 or later, or another system with GTK 4.14 and GStreamer 1.24 |
+| Android | `.apk` | Android 8 or later, 64-bit ARM |
 
 **macOS:** the app is not notarised by Apple, so macOS blocks a downloaded copy. Move it to Applications, then run this once:
 
@@ -65,7 +68,9 @@ xattr -dr com.apple.quarantine /Applications/Secousse.app
 
 **Linux:** install it with `sudo apt install ./<file>.deb`, which also installs what it needs.
 
-The app updates itself on macOS and Windows. On Linux, install the new `.deb` to update it.
+**Android:** open the `.apk` on your phone and allow the installation when asked. It is not on the Play Store, so Play Protect may offer to scan it.
+
+The app updates itself on macOS and Windows. On Android, a button appears at the top when a new version is ready. On Linux, install the new `.deb` to update it.
 
 ### Coming from version 0.4
 
