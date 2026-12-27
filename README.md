@@ -65,7 +65,7 @@ Download the latest version from [Releases](https://github.com/kernoeb/secousse/
 **macOS:** the app is not notarised by Apple, so macOS blocks a downloaded copy. Move it to Applications, then run this once:
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/Secousse.app
+/usr/bin/xattr -dr com.apple.quarantine /Applications/Secousse.app
 ```
 
 **Windows:** the installer is not signed. If SmartScreen appears, click More info, then Run anyway.
