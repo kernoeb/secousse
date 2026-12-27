@@ -9,7 +9,7 @@
   let frame = 0
 
   const measure = () => {
-    for (const letter of letters) letter.style.fontStretch = ''
+    for (const letter of letters) letter.style.fontVariationSettings = ''
     centers = letters.map((letter) => {
       const box = letter.getBoundingClientRect()
       return box.left + box.width / 2
@@ -20,9 +20,9 @@
     let moving = false
     letters.forEach((letter, i) => {
       const left = targets[i] - widths[i]
-      widths[i] += Math.abs(left) < 0.1 ? left : left * 0.14
+      widths[i] += Math.abs(left) < 0.02 ? left : left * 0.14
       if (widths[i] !== targets[i]) moving = true
-      letter.style.fontStretch = `${widths[i].toFixed(2)}%`
+      letter.style.fontVariationSettings = `"wdth" ${widths[i].toFixed(3)}`
     })
     frame = moving ? requestAnimationFrame(step) : 0
   }
