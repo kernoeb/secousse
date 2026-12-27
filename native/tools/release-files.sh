@@ -12,12 +12,13 @@ repo=https://github.com/kernoeb/secousse/releases/download
 version=$(jq -r .version nsh.json)
 mac=Secousse-$version-macos-aarch64.tar.gz
 win=Secousse-$version-windows-x86_64.zip
+apk=Secousse-$version-android-aarch64.apk
 move=Secousse-from-tauri.exe
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 
 # For the native app. It looks for `latest.json.sig` whatever the manifest's name.
-nsh update-manifest "$files/$mac" "$files/$win" --key "$NATIVE_KEY" --base-url "$repo/$tag" -o "$work"
+nsh update-manifest "$files/$mac" "$files/$win" "$files/$apk" --key "$NATIVE_KEY" --base-url "$repo/$tag" -o "$work"
 mv "$work/latest.json" "$files/native.json"
 mv "$work/latest.json.sig" "$files/latest.json.sig"
 

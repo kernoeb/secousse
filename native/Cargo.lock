@@ -4194,6 +4194,7 @@ dependencies = [
  "nsh-platform-linux",
  "nsh-platform-macos",
  "nsh-platform-windows",
+ "nsh-updater",
  "objc2-av-foundation",
  "objc2-core-audio-types",
  "objc2-core-foundation",

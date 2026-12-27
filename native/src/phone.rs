@@ -315,6 +315,7 @@ pub fn root(ctx: Ctx) -> impl IntoElement {
 }
 
 fn home(ctx: Ctx) -> View {
+    let update = crate::apk_update::start();
     let tab = computed(move || ctx.prefs.with(|p| p.active_tab));
     view()
         .flex_1()
@@ -335,6 +336,20 @@ fn home(ctx: Ctx) -> View {
                         .pr(px(12.0))
                         .child(crate::widgets::app_icon(30.0))
                         .child(navbar::search(ctx))
+                        .child(dynamic(move || {
+                            update.get().map(|apk| {
+                                view()
+                                    .test_id("update")
+                                    .size(px(32.0))
+                                    .mr(px(12.0))
+                                    .rounded(px(16.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(c(TWITCH))
+                                    .on_press(move || crate::android::install(&apk))
+                                    .child(lucide(Lucide::Download, 18.0, WHITE))
+                            })
+                        }))
                         .child(navbar::account(ctx)),
                 ),
         )

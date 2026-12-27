@@ -69,7 +69,7 @@ A `demo.json` in that folder starts the app in demo mode, as in the README's pic
 
 ## Android
 
-A first version, not released: one stream at a time, with its chat. The interface is `src/phone.rs`, the player `src/player/android.rs` (`MediaCodec` on a `SurfaceView`, `AudioTrack` for the sound and the clock), and `src/android.rs` holds what the system must be asked for.
+A first version: one stream at a time, with its chat. The interface is `src/phone.rs`, the player `src/player/android.rs` (`MediaCodec` on a `SurfaceView`, `AudioTrack` for the sound and the clock), and `src/android.rs` holds what the system must be asked for.
 
 ```sh
 export ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/<version>
@@ -81,5 +81,7 @@ export ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/<version>
 - Leaving the app while a stream plays keeps it in Android's small window (Android 12 and later). Dragged down, or with Back, the stream goes to a corner of the app over the lists.
 - The login opens in a browser and nothing else, as other apps take Twitch's links. Android gives the app no network behind the browser: the login is checked once the app is back.
 - The chat's emotes are drawn by `src/emote_view.rs`, on one clock of 30 beats a second: Android's own moving pictures redraw the whole screen at its full speed.
-- Missing: updates, a signing key of our own, several streams on a tablet. The sound stops with the screen on purpose.
+- Updates (`src/apk_update.rs`) come from the same `native.json` as on the desktops, and download at startup. A button in the top bar then opens Android's installer. NSH's own prompt is in English only.
+- A release is signed with the keystore of the secrets `ANDROID_KEYSTORE` (base64) and `ANDROID_KEYSTORE_PASSWORD`. Android refuses an update signed with another key: losing it means that everyone must uninstall the app. A local build has Android's debug key, unless you add `--keystore <file> --key-alias secousse`.
+- Missing: several streams on a tablet. The sound stops with the screen on purpose.
 - Android can open the app twice in one process: nothing may live in a `static` that belongs to one screen.

@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod apk_update;
 mod browse;
 mod chat;
 mod controls;

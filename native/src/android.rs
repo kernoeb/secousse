@@ -200,6 +200,27 @@ pub async fn come_back() {
     }
 }
 
+/// Opens the system's installer on a downloaded update of this app.
+pub fn install(apk: &std::path::Path) {
+    /// May read the file, and in a task of its own: in ours, the updated app
+    /// it opens would take itself for a second one and close.
+    const FLAGS: i32 = 0x1000_0000 | 1;
+    let Some(name) = apk.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { return };
+    on_screen("open the installer", move |env, activity| {
+        let package: JString<'_> = env.call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?.l()?.into();
+        let package: String = env.get_string(&package)?.into();
+        let uri = env.new_string(format!("content://{package}.nsh-updater/{name}"))?;
+        let uri = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&uri)])?.l()?;
+        let view = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&view)])?;
+        let kind = env.new_string("application/vnd.android.package-archive")?;
+        env.call_method(&intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&uri), JValue::Object(&kind)])?;
+        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAGS)])?;
+        env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
+        Ok(())
+    });
+}
+
 /// Whether leaving the app keeps the video over the others, in its small
 /// window. `at`: where the video is now (left, top, right, bottom), in
 /// points: the window grows from there. Android 12 and later.
