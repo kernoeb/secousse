@@ -1,0 +1,83 @@
+name: Native Android
+
+# Builds the Android app: on a pull request to check it, with a throwaway key,
+# and for a release (`native-release.yml`), with ours.
+on:
+  pull_request:
+    paths: ["native/**", ".github/workflows/native-android.yml"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-android-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: native
+    env:
+      VERSION: ${{ inputs.version || '0.0.1' }}
+      # Our key's certificate: Android refuses an update signed by another.
+      CERTIFICATE: 66a05f77ebcad391b5e4f5449f9ed8397d9154a7b49b953815982065cd6e193e
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.11.0
+      - name: Package
+        env:
+          KEYSTORE: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE || '' }}
+          KEYSTORE_PASSWORD: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+        run: |
+          keys=$(mktemp -d)
+          trap 'rm -r "$keys"' EXIT
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ -n "$KEYSTORE" ] && [ -n "$KEYSTORE_PASSWORD" ] || { echo "::error::the secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD are missing"; exit 1; }
+            (umask 077; base64 -d <<< "$KEYSTORE" > "$keys/android.jks")
+            export NSH_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD
+          else
+            export NSH_KEYSTORE_PASSWORD=throwaway
+            keytool -genkeypair -keystore "$keys/android.jks" -storetype PKCS12 -alias secousse -keyalg RSA -keysize 2048 \
+              -dname CN=Test -storepass throwaway 2> /dev/null
+          fi
+          # Android compares this number, not the version: 1.2.3 gives 10203.
+          IFS=. read -r major minor patch <<< "$VERSION"
+          build=$((major * 10000 + minor * 100 + patch))
+          jq --arg v "$VERSION" --argjson b "$build" '.version = $v | .build = $b' nsh.json > new.json && mv new.json nsh.json
+          export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
+          ./package-android.sh --keystore "$keys/android.jks" --key-alias secousse -o ../out
+      - name: Check
+        run: |
+          mkdir ../files
+          apk=../files/Secousse-$VERSION-android-aarch64.apk
+          cp "../out/$(basename "$apk")" "$apk"
+          ls -l "$apk"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/aapt2" dump badging "$apk" | tee badging | head -1
+          grep -q "versionName='$VERSION'" badging
+          "$tools/apksigner" verify --print-certs "$apk" | tee certificate
+          [ "$GITHUB_REF_TYPE" != tag ] || grep -q "SHA-256 digest: $CERTIFICATE" certificate || { echo "::error::not signed with our key"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: files
+          if-no-files-found: error
+          retention-days: 7
