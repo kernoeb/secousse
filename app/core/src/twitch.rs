@@ -99,7 +99,6 @@ impl TwitchClient {
     #[must_use]
     pub fn new(access_token: Option<String>, device_id: Option<String>) -> Self {
         let device_id = device_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
-        info!("TwitchClient using device_id: {device_id}");
 
         // Only a broken TLS setup fails here: the default client then still works.
         let client = crate::http().user_agent(CHROME_UA).tcp_nodelay(true).build().unwrap_or_default();
