@@ -24,6 +24,9 @@ p{max-width:60ch;text-wrap:pretty}
 .lead{font-size:clamp(1.25rem,2.1vw,1.6rem);line-height:1.4;max-width:30ch;flex:1 1 20rem}
 .get p{font-size:1rem;margin-top:.8rem;max-width:34ch;color:#fffd}
 .button{display:inline-block;background:#fff;color:var(--deep);font:800 1.2rem/1 Anybody,system-ui,sans-serif;padding:1.15rem 1.6rem;border-radius:.7rem;text-decoration:none}
+.icon{width:1.2em;height:1.2em;fill:currentColor;flex:none}
+.icon-android{translate:0 -12%}
+.button:has(.icon),.systems h3{display:inline-flex;align-items:center;justify-content:center;gap:.55em}
 .button:hover{background:var(--lilac)}
 .window{border-radius:clamp(6px,1.1vw,12px);box-shadow:0 2rem 5rem #0f0a3599}
 .stage{position:relative}

@@ -43,7 +43,7 @@ export const texts = {
     downloadFor: 'Télécharger pour',
     any: 'Pour macOS, Windows, Linux et Android. Gratuit et open source.',
     notes: { mac: 'Pour les Mac avec puce Apple, à partir de macOS 14.', windows: 'Pour Windows 10 et 11.', android: 'À partir d’Android 8.', linux: 'À partir d’Ubuntu 24.04.' },
-    others: 'Autres systèmes et aide à l’installation',
+    others: 'Autres systèmes et installation',
     windowAlt: 'Secousse sur un Mac, avec les chaînes suivies à gauche, un live au centre et le chat à droite',
     livesAlt: 'Secousse sur un téléphone, avec la liste des lives et une vidéo dans le coin de l’écran',
     grid: ['Jusqu’à quatre lives en même temps', 'Cliquez sur un live de la grille pour avoir le son et le chat. Vous pouvez aussi ouvrir un live dans une nouvelle fenêtre.'],

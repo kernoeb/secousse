@@ -8,6 +8,8 @@ const repo = 'https://github.com/kernoeb/secousse'
 const latest = `${repo}/releases/latest`
 const systems = { mac: 'macOS', windows: 'Windows', android: 'Android', linux: 'Linux' }
 const trace = readFileSync(here('trace.svg'), 'utf8').trim()
+// Material Design Icons (Apache 2.0).
+const icon = (id) => `<svg class="icon icon-${id}" viewBox="0 0 24 24" aria-hidden="true"><path d="${readFileSync(here(`icons/${id}.svg`), 'utf8').match(/ d="([^"]+)"/)[1]}"/></svg>`
 const word = [...'Secousse'].map((c, i) => `<span style="--i:${i}">${c}</span>`).join('')
 const sizes = '(max-width: 1200px) 92vw, 1120px'
 const languages = Object.keys(texts)
@@ -50,7 +52,7 @@ ${languages.map((l) => `<link rel="alternate" hreflang="${l}" href="${site}/${l}
     <p class="lead">${t.lead}</p>
     <div class="get">
       <div class="for for-any"><a class="button" href="${latest}">${t.download}</a><p>${t.any}</p></div>
-${Object.entries(systems).map(([id, name]) => `      <div class="for for-${id}"><a class="button" data-file="${id}" href="${latest}">${t.downloadFor} ${name}</a><p>${t.notes[id]} <a href="#install">${t.others}</a></p></div>`).join('\n')}
+${Object.entries(systems).map(([id, name]) => `      <div class="for for-${id}"><a class="button" data-file="${id}" href="${latest}">${icon(id)}${t.downloadFor} ${name}</a><p>${t.notes[id]} <a href="#install">${t.others}</a></p></div>`).join('\n')}
     </div>
   </div>
   <div class="stage wrap">
@@ -83,10 +85,10 @@ ${t.facts.map(([title, text]) => `    <div><h3>${title}</h3><p>${text}</p></div>
   <section class="wrap install" id="install">
     <h2>${t.install}</h2>
     <div class="systems">
-      <article id="mac"><h3>macOS</h3><p>${t.mac[0]}</p><p>${t.mac[1]}</p><pre tabindex="0"><code>/usr/bin/xattr -dr com.apple.quarantine /Applications/Secousse.app</code></pre><a data-file="mac" href="${latest}">${t.downloadFor} macOS</a></article>
-      <article id="windows"><h3>Windows</h3><p>${t.windows[0]}</p><p>${t.windows[1]}</p><a data-file="windows" href="${latest}">${t.downloadFor} Windows</a></article>
-      <article id="android"><h3>Android</h3><p>${t.droid[0]}</p><p>${t.droid[1]}</p><a data-file="android" href="${latest}">${t.downloadFor} Android</a></article>
-      <article id="linux"><h3>Linux</h3><p>${t.linux[0]}</p><p>${t.linux[1]} <code>sudo apt install ./&lt;${t.linux[2]}&gt;.deb</code></p><a data-file="linux" href="${latest}">${t.downloadFor} Linux</a></article>
+      <article id="mac"><h3>${icon('mac')}macOS</h3><p>${t.mac[0]}</p><p>${t.mac[1]}</p><pre tabindex="0"><code>/usr/bin/xattr -dr com.apple.quarantine /Applications/Secousse.app</code></pre><a data-file="mac" href="${latest}">${t.downloadFor} macOS</a></article>
+      <article id="windows"><h3>${icon('windows')}Windows</h3><p>${t.windows[0]}</p><p>${t.windows[1]}</p><a data-file="windows" href="${latest}">${t.downloadFor} Windows</a></article>
+      <article id="android"><h3>${icon('android')}Android</h3><p>${t.droid[0]}</p><p>${t.droid[1]}</p><a data-file="android" href="${latest}">${t.downloadFor} Android</a></article>
+      <article id="linux"><h3>${icon('linux')}Linux</h3><p>${t.linux[0]}</p><p>${t.linux[1]} <code>sudo apt install ./&lt;${t.linux[2]}&gt;.deb</code></p><a data-file="linux" href="${latest}">${t.downloadFor} Linux</a></article>
     </div>
     <p class="older">${t.older[0]}<a href="${repo}/releases/tag/v0.4.5">${t.older[1]}</a>${t.older[2]}</p>
   </section>
