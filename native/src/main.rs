@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "android"))]
 fn main() -> impl std::process::Termination {
     #[cfg(target_os = "macos")]
     use nsh_platform_macos as platform;
@@ -16,3 +17,7 @@ fn main() -> impl std::process::Termination {
         },
     )
 }
+
+/// On Android, NSH's own activity loads the library.
+#[cfg(target_os = "android")]
+fn main() {}

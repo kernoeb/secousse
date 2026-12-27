@@ -7,6 +7,12 @@ on:
     branches: [main]
     paths: ["native/**", ".github/workflows/native-windows.yml"]
   workflow_dispatch:
+    inputs:
+      job:
+        description: What to run
+        type: choice
+        default: windows
+        options: [windows, package, migrate, migrate-macos, package-macos, linux, update, all]
 
 permissions:
   contents: read
@@ -19,6 +25,7 @@ jobs:
   # The system's player alone: minutes, not half an hour. The x64 machine has
   # a virtual sound card, the other none.
   player:
+    if: ${{ github.event_name == 'push' || inputs.job == 'all' || inputs.job == 'windows' }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,7 +51,7 @@ jobs:
 
   # The whole app. Slow, so only when the commit asks for it.
   windows:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[app]') }}
+    if: ${{ inputs.job == 'all' || inputs.job == 'windows' || contains(github.event.head_commit.message, '[app]') }}
     # Windows 11, as our users have.
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -103,7 +110,7 @@ jobs:
 
   # What a user would install, for x64 PCs. Kept with the run, never released.
   package:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[migrate]') }}
+    if: ${{ inputs.job == 'all' || inputs.job == 'migrate' || inputs.job == 'package' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[migrate]') }}
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -214,7 +221,7 @@ jobs:
   # The Tauri app as users have it, except for where it looks for updates and
   # the key it trusts: one made here and thrown away.
   tauri-app:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[migrate]') }}
+    if: ${{ inputs.job == 'all' || inputs.job == 'migrate' || contains(github.event.head_commit.message, '[migrate]') }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -341,7 +348,7 @@ jobs:
 
   # The same on an Apple Silicon Mac, where the update takes the app's place.
   migrate-macos:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[migrate]') || contains(github.event.head_commit.message, '[migrate-macos]') }}
+    if: ${{ inputs.job == 'all' || inputs.job == 'migrate-macos' || contains(github.event.head_commit.message, '[migrate]') || contains(github.event.head_commit.message, '[migrate-macos]') }}
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -430,7 +437,7 @@ jobs:
   # The same for Apple Silicon Macs. Signed ad hoc: macOS warns at first open.
   # Built on Intel: GitHub often has no Apple Silicon machine free.
   package-macos:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[macos]') }}
+    if: ${{ inputs.job == 'all' || inputs.job == 'package-macos' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[macos]') }}
     runs-on: macos-26-intel
     timeout-minutes: 60
     defaults:
@@ -470,7 +477,7 @@ jobs:
   # The same for Linux PCs, on the oldest Ubuntu with a recent enough GTK. The
   # machine has no graphics card: the processor decodes and draws.
   linux:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[linux]') }}
+    if: ${{ inputs.job == 'all' || inputs.job == 'linux' || contains(github.event.head_commit.message, '[package]') || contains(github.event.head_commit.message, '[linux]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -538,7 +545,7 @@ jobs:
 
   # An installed app updates itself, from a server on the same machine.
   update:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[update]') }}
+    if: ${{ inputs.job == 'all' || inputs.job == 'update' || contains(github.event.head_commit.message, '[update]') }}
     strategy:
       fail-fast: false
       matrix:

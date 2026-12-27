@@ -8,6 +8,7 @@ pub mod chat;
 pub mod emotes;
 pub mod migrate;
 pub mod model;
+pub mod pictures;
 pub mod twitch;
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,15 @@ pub use twitch::TwitchClient;
 /// The Tauri app's id: the native app replaces it in place and takes over
 /// its data folder (see `migrate.rs`).
 pub const APP_ID: &str = "com.kernoeb.secousse";
+
+/// Android checks certificates through Java code we do not ship: there, the
+/// app brings Mozilla's list, as the video's requests do everywhere.
+pub(crate) fn http() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
+    builder
+}
 
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -62,11 +72,21 @@ pub fn scratch_profile() -> bool {
     std::env::var_os(DATA_DIR_VAR).is_some_and(|d| !d.is_empty())
 }
 
+static GIVEN_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Android's folder for the app, which only the system can tell.
+pub fn set_data_dir(dir: PathBuf) {
+    let _ = GIVEN_DIR.set(dir);
+}
+
 /// [`DATA_DIR_VAR`] when set, else `~/Library/Application Support/<APP_ID>`
 /// on macOS and the platform's data folder elsewhere.
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(DATA_DIR_VAR).filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
+    }
+    if let Some(dir) = GIVEN_DIR.get() {
+        return dir.clone();
     }
     let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
@@ -160,6 +180,8 @@ struct ChatEntry {
     read_task: tokio::task::JoinHandle<()>,
     write_task: tokio::task::JoinHandle<()>,
     subscribers: HashSet<String>,
+    /// Where its events go. Another view of the app needs a connection of its own.
+    events: mpsc::UnboundedSender<ChatEvent>,
     /// An anonymous connection can read but not send: Twitch drops its
     /// messages without a notice, so a login must rebuild it.
     authenticated: bool,
@@ -189,6 +211,7 @@ pub async fn join_chat(channel: &str, subscriber: &str, events: mpsc::UnboundedS
     if let Some(entry) = map.get_mut(&channel)
         && !entry.read_task.is_finished()
         && entry.authenticated == authenticated
+        && entry.events.same_channel(&events)
     {
         entry.subscribers.insert(subscriber.to_owned());
         return Ok(());
@@ -206,7 +229,7 @@ pub async fn join_chat(channel: &str, subscriber: &str, events: mpsc::UnboundedS
         } else {
             None
         };
-        chat::connect_chat(channel.clone(), events, client.access_token.clone(), name).await
+        chat::connect_chat(channel.clone(), events.clone(), client.access_token.clone(), name).await
     };
     // Bounded: the lock is held, and a hung handshake would freeze every chat.
     let c = tokio::time::timeout(Duration::from_secs(20), connect)
@@ -218,6 +241,7 @@ pub async fn join_chat(channel: &str, subscriber: &str, events: mpsc::UnboundedS
         read_task: c.read_task,
         write_task: c.write_task,
         subscribers,
+        events,
         authenticated,
     });
     Ok(())

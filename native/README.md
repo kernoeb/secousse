@@ -66,3 +66,22 @@ SECOUSSE_DATA_DIR=/tmp/secousse-test nsh test --target macos --release chat.test
 A `demo.json` in that folder starts the app in demo mode, as in the README's pictures: a made-up account, with the channels, videos and chat of the file. `src/demo.rs` describes its fields.
 
 `SECOUSSE_REPLAY=<playlist URL>` plays that media playlist instead of the channel's, for example a recorded ad served from this computer.
+
+## Android
+
+A first version: one stream at a time, with its chat. The interface is `src/phone.rs`, the player `src/player/android.rs` (`MediaCodec` on a `SurfaceView`, `AudioTrack` for the sound and the clock), and `src/android.rs` holds what the system must be asked for.
+
+```sh
+export ANDROID_NDK_HOME=~/Library/Android/sdk/ndk/<version>
+./package-android.sh                          # .nsh/out/Secousse.apk
+./package-android.sh run --device <serial>    # builds again on each change
+```
+
+- `package-android.sh` only adds picture-in-picture to the manifest, which NSH has no setting for. A plain `nsh package` works too, without it.
+- Leaving the app while a stream plays keeps it in Android's small window (Android 12 and later). Dragged down, or with Back, the stream goes to a corner of the app over the lists.
+- The login opens in a browser and nothing else, as other apps take Twitch's links. Android gives the app no network behind the browser: the login is checked once the app is back.
+- The chat's emotes are drawn by `src/emote_view.rs`, on one clock of 30 beats a second: Android's own moving pictures redraw the whole screen at its full speed.
+- Updates (`src/apk_update.rs`) come from the same `native.json` as on the desktops, and download at startup. A button in the top bar then opens Android's installer. NSH's own prompt is in English only.
+- A release is signed with the keystore of the secrets `ANDROID_KEYSTORE` (base64) and `ANDROID_KEYSTORE_PASSWORD`. Android refuses an update signed with another key: losing it means that everyone must uninstall the app. A local build has Android's debug key, unless you add `--keystore <file> --key-alias secousse`.
+- Missing: several streams on a tablet. The sound stops with the screen on purpose.
+- Android can open the app twice in one process: nothing may live in a `static` that belongs to one screen.

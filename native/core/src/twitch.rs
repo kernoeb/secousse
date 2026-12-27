@@ -102,7 +102,7 @@ impl TwitchClient {
         info!("TwitchClient using device_id: {device_id}");
 
         // Only a broken TLS setup fails here: the default client then still works.
-        let client = reqwest::Client::builder().user_agent(CHROME_UA).tcp_nodelay(true).build().unwrap_or_default();
+        let client = crate::http().user_agent(CHROME_UA).tcp_nodelay(true).build().unwrap_or_default();
 
         Self { client, access_token, device_id }
     }
@@ -344,6 +344,8 @@ impl TwitchClient {
                         "title": stream.get("title"),
                         "viewersCount": stream.get("viewer_count"),
                         "createdAt": stream.get("started_at"),
+                        "previewImageURL": stream.get("thumbnail_url").and_then(|t| t.as_str())
+                            .map_or_default(|t| t.replace("{width}", "960").replace("{height}", "540")),
                         "game": {
                             "id": stream.get("game_id"),
                             "displayName": stream.get("game_name"),
@@ -716,7 +718,7 @@ impl TwitchClient {
                                 displayName
                                 name
                             }
-                            previewImageURL(width: 440, height: 248)
+                            previewImageURL(width: 960, height: 540)
                         }
                     }
                 }

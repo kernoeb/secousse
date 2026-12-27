@@ -10,13 +10,29 @@ use crate::widgets::{Actions, avatar, channel_actions, play_hint, play_or_add, t
 
 /// Cards get narrower down to this, then a column goes: 4 columns at the
 /// default window size, as the Tauri app's breakpoints give.
-const MIN_CARD_W: f32 = 180.0;
+const MIN_CARD_W: f32 = if cfg!(target_os = "android") { 260.0 } else { 180.0 };
 const GAP: f32 = 16.0;
+const PADDING: f32 = if cfg!(target_os = "android") { 16.0 } else { 24.0 };
 const MAX_COLUMNS: f32 = 4.0;
-/// The width Twitch sends thumbnails at (`previewImageURL(width: 440)`).
+/// The width thumbnails are drawn at, before they are scaled to their card.
+/// Twitch sends them at 960 pixels, for screens with two or more per point.
 const THUMB_W: f32 = 440.0;
 
 pub fn browse(ctx: Ctx) -> Scroll {
+    let empty = move || {
+        view().flex_row().items_center().gap(px(4.0)).child(tl("browse.empty", 14.0, MUTED)).child(retry(ctx))
+    };
+    page(ctx, ctx.top, ctx.top_loading, move || if ctx.me.with(Option::is_some) { "browse.liveChannels" } else { "browse.topLive" }, empty)
+}
+
+/// The followed channels that are live, as cards.
+#[cfg(target_os = "android")]
+pub fn following(ctx: Ctx) -> Scroll {
+    let empty = move || view().child(dynamic(move || tl(if ctx.me.with(Option::is_some) { "sidebar.noLiveFollowed" } else { "sidebar.loginForFollowed" }, 14.0, MUTED)));
+    page(ctx, ctx.followed, ctx.followed_loading, || "nav.following", empty)
+}
+
+fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: Signal<bool>, title: impl Fn() -> &'static str + 'static, empty: impl Fn() -> View + 'static) -> Scroll {
     // The width the cards are laid out for: it waits for the end of a
     // sidebar slide, as laying them out 60 times a second made the
     // thumbnails flicker. Meanwhile the grid is scaled to fit.
@@ -36,31 +52,28 @@ pub fn browse(ctx: Ctx) -> Scroll {
         ((w - GAP * (cols - 1.0)) / cols).floor().max(MIN_CARD_W)
     });
     let body = dynamic(move || {
-        if ctx.top_loading.get() {
+        if loading.get() {
             return view().h(px(256.0)).items_center().justify_center().child(tl("browse.loading", 14.0, MUTED));
         }
-        let list = ctx.top.get();
+        let list = channels.get();
         if list.is_empty() {
-            return view()
-                .h(px(256.0))
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(4.0))
-                .child(tl("browse.empty", 14.0, MUTED))
-                .child(retry(ctx));
+            return view().h(px(256.0)).items_center().justify_center().child(empty());
         }
         view().flex_row().flex_wrap().gap(px(GAP)).children(list.iter().map(move |s| card(ctx, s, card_w)).collect::<Vec<_>>())
     });
-    scroll().flex_1().bg(c(BASE)).child(
+    // The chat's keyboard may still be closing: the first tap opens a stream.
+    let list = scroll().keyboard_taps(KeyboardTaps::Handled).flex_1().bg(c(BASE));
+    #[cfg(target_os = "android")]
+    let list = list.refreshing(move || ctx.pulled.get()).on_refresh(move || ctx.pull());
+    list.child(
         view()
-            .p(px(24.0))
+            .p(px(PADDING))
             .child(
-                text(move || t(if ctx.me.with(Option::is_some) { "browse.liveChannels" } else { "browse.topLive" }))
+                text(move || t(title()))
                     .text_size(px(24.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(FG))
-                    .mb(px(24.0)),
+                    .mb(px(PADDING)),
             )
             .child(
                 view()
@@ -99,19 +112,7 @@ fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
                 .h(thumb_h)
                 .bg(c(BASE))
                 .overflow_hidden()
-                // Drawn at the thumbnail's own size and scaled: a view that
-                // grows makes NSH decode the picture again, which flickered
-                // all the cards while the sidebar slid.
-                .child((!s.preview.is_empty()).then(|| {
-                    image(s.preview.clone())
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .w(px(THUMB_W))
-                        .h(px(THUMB_W * 9.0 / 16.0))
-                        .transform_origin(nsh_core::TransformOrigin { x: px(0.0).into(), y: px(0.0).into(), z: Points(0.0) })
-                        .scale(move || card_w.get() / THUMB_W)
-                }))
+                .child((!s.preview.is_empty()).then(|| thumbnail(ctx, &s.preview, card_w)))
                 .child(
                     view()
                         .absolute()
@@ -167,14 +168,50 @@ fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
         .child(button)
-        .child(
+        // No pointer on a phone, and no second stream.
+        .child((!cfg!(target_os = "android")).then(|| {
             view()
                 .absolute()
                 .top(px(8.0))
                 .right(px(8.0))
                 .opacity(move || if hovered.get() { 1.0_f32 } else { 0.0 })
-                .child(channel_actions(ctx, ch.login.clone(), Actions::Card)),
-        )
+                .child(channel_actions(ctx, ch.login.clone(), Actions::Card))
+        }))
+}
+
+/// Twitch makes the sharp size when it is asked for, in a second or two, and
+/// has the other ready. The sharp one waits for it: NSH loads six pictures at
+/// a time, and the slow ones would hold the rest.
+fn thumbnail(ctx: Ctx, preview: &str, card_w: Memo<f32>) -> View {
+    let (sharp, quick) = (preview.to_owned(), preview.replace("-960x540.", "-640x360."));
+    let first = untracked(|| ctx.thumb(&sharp));
+    let shown = signal(ctx.thumbs_sharp.with(|s| s.contains(&first)).then_some(first));
+    view()
+        .absolute()
+        .inset(px(0.0))
+        // Follows the address by itself: a list that comes back the same draws no card again.
+        .child(picture(move || ctx.thumb(&quick), card_w).on_load(move |_: &Size<DevicePixels>| shown.set(Some(untracked(|| ctx.thumb(&sharp))))))
+        .child(dynamic(move || {
+            shown.get().map(|url| {
+                let loaded = url.clone();
+                picture(move || url.clone(), card_w).on_load(move |_: &Size<DevicePixels>| {
+                    ctx.thumbs_sharp.with(|s| s.insert(loaded.clone()));
+                })
+            })
+        }))
+}
+
+/// Always drawn at one size and scaled: a view that grows makes NSH decode
+/// the picture again, which flickered all the cards while the sidebar slid.
+fn picture(url: impl Fn() -> String + 'static, card_w: Memo<f32>) -> nsh_core::element::Image {
+    image(url)
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w(px(THUMB_W))
+        .h(px(THUMB_W * 9.0 / 16.0))
+        .transform_origin(nsh_core::TransformOrigin { x: px(0.0).into(), y: px(0.0).into(), z: Points(0.0) })
+        .scale(move || card_w.get() / THUMB_W)
 }
 
 fn retry(ctx: Ctx) -> Text {

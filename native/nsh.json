@@ -9,7 +9,8 @@
   "icon": {
     "macos": "assets/icon-macos.png",
     "linux": "assets/icon.png",
-    "windows": "assets/icon.png"
+    "windows": "assets/icon.png",
+    "android": "assets/icon.png"
   },
   "singleInstance": true,
   "updater": {
@@ -18,5 +19,14 @@
   },
   "application": {
     "quitMode": "lastWindowClosed"
+  },
+  "android": {
+    "allowBackup": false,
+    "queries": [
+      "<intent><action android:name=\"android.intent.action.VIEW\"/><category android:name=\"android.intent.category.BROWSABLE\"/><data android:scheme=\"http\"/></intent>"
+    ]
+  },
+  "statusBar": {
+    "foreground": "light"
   }
 }

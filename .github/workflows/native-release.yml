@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/native-release.yml
+      - .github/workflows/native-android.yml
       - native/tools/release-files.sh
       - native/tools/migrate.nsi
 
@@ -156,8 +157,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android:
+    needs: version
+    uses: ./.github/workflows/native-android.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit
+
   files:
-    needs: [version, macos, windows, linux]
+    needs: [version, macos, windows, linux, android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

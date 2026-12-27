@@ -12,6 +12,7 @@ use std::time::Duration;
 use nsh_core::element::input;
 use nsh_core::platform::HourCycle;
 use nsh_core::prelude::*;
+use nsh_core::{TouchEvent, TouchPhase};
 use nsh_icon_lucide::Lucide;
 use secousse_core::{ChatClear, ChatEvent, ChatMessage, EmoteRange, ReplyParent};
 
@@ -210,21 +211,22 @@ pub struct Hub {
     channels: Signal<HashMap<String, Rc<ChannelSets>>>,
     /// How wide each emote seen is, by URL: known once its image loaded.
     emote_widths: Stored<HashMap<String, f32>>,
+    /// Where `core` sends every channel's events: one loop here reads them. The
+    /// hub's own, as Android may show the app twice in one process.
+    events: Stored<tokio::sync::mpsc::UnboundedSender<ChatEvent>>,
     /// The app's, which owns these signals: joins and loads run under it.
     owner: Owner,
 }
 
-/// Where `core` sends every channel's chat events: one loop of the UI reads them.
-static EVENTS: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ChatEvent>> = std::sync::OnceLock::new();
-
 static KEYS: AtomicU64 = AtomicU64::new(1);
 
-fn next_key() -> u64 {
+pub fn next_key() -> u64 {
     KEYS.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Hub {
     pub fn new(ctx: Ctx) -> Hub {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let hub = Hub {
             lines: signal(HashMap::new()),
             connected: signal(HashMap::new()),
@@ -236,10 +238,9 @@ impl Hub {
             global_badges: signal(Rc::default()),
             channels: signal(HashMap::new()),
             emote_widths: stored(HashMap::new()),
+            events: stored(tx),
             owner: Owner::current(),
         };
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let _ = EVENTS.set(tx);
         spawn(async move {
             while let Some(first) = rx.recv().await {
                 let mut events = vec![first];
@@ -450,7 +451,7 @@ impl Hub {
         if subs.is_empty() {
             return;
         }
-        let Some(tx) = EVENTS.get().cloned() else { return };
+        let tx = self.events.with(|t| t.clone());
         if let Some(demo) = crate::demo::get() {
             for m in demo.chat.iter().filter(|m| m.channel == ch) {
                 let _ = tx.send(ChatEvent::Message(m.clone()));
@@ -867,14 +868,32 @@ impl Panel {
         if !self.following.get_untracked() {
             return;
         }
+        batch(|| {
+            self.following.set(false);
+            self.keep_lines();
+        });
+    }
+
+    /// New lines wait: the ones shown now stay where they are.
+    fn keep_lines(self) {
         let live = self
             .channel()
             .and_then(|ch| self.hub.lines.with_untracked(|m| m.get(&ch).map(|v| v.iter().cloned().collect::<Vec<_>>())))
             .unwrap_or_default();
-        batch(|| {
-            self.following.set(false);
-            self.snapshot.set(Some(Rc::new(live)));
-        });
+        self.snapshot.set(Some(Rc::new(live)));
+    }
+
+    /// Under a finger the lines stand still, so that a long press answers the
+    /// one it began on.
+    fn on_touch(self, e: &TouchEvent) {
+        if !self.following.get_untracked() {
+            return;
+        }
+        match e.phase {
+            TouchPhase::Start if self.logged_in() => self.keep_lines(),
+            TouchPhase::End | TouchPhase::Cancel => self.snapshot.set(None),
+            _ => {}
+        }
     }
 
     fn follow(self) {
@@ -885,6 +904,7 @@ impl Panel {
             self.following.set(true);
             self.snapshot.set(None);
         });
+        self.user_scroll.replace(false);
         let list = self.list;
         set_timeout(Duration::from_millis(16), move || list.scroll_to_index(0, percentage(1.0), Points(0.0), false));
     }
@@ -925,8 +945,8 @@ impl Panel {
 }
 
 /// The chat column, or the button that opens it.
-pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
-    let Source { channel, subscriber, shown, open_button } = source;
+/// Joins the source's chat and follows it.
+fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: String) -> Panel {
     let p = Panel {
         ctx,
         hub,
@@ -988,6 +1008,32 @@ pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
         let logged_in = p.logged_in();
         untracked(|| hub.load_channel(&id, logged_in));
     });
+    p
+}
+
+/// The chat in all the room it is given, as on a phone.
+#[cfg(target_os = "android")]
+pub fn fill(ctx: Ctx, hub: Hub, source: Source) -> View {
+    let p = follow_source(ctx, hub, source.channel, source.subscriber);
+    // Back drops the answer first.
+    on_back_press(move || {
+        let answering = !ctx.mini.get_untracked() && p.reply_to.with_untracked(Option::is_some);
+        if answering {
+            p.reply_to.set(None);
+        }
+        answering
+    });
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
+        .child(feed(p))
+        .child(composer(p))
+}
+
+pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
+    let Source { channel, subscriber, shown, open_button } = source;
+    let p = follow_source(ctx, hub, channel, subscriber);
     // The column slides between its width and 0, as the Tauri chat's
     // `transition-all duration-300`; its content keeps its width and is
     // clipped, so it never reflows on the way.
@@ -1019,8 +1065,7 @@ pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
                             .flex_1()
                             .relative()
                             .child(header(shown))
-                            .child(messages(p))
-                            .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
+                            .child(feed(p))
                             .child(composer(p))
                     })
                 })),
@@ -1086,7 +1131,19 @@ fn header(shown: Shown) -> View {
         .child(view().p(px(6.0)).opacity(0.8).child(lucide(Lucide::User, 16.0, FG)))
 }
 
+/// The messages, and the button back to the last one: over them, so that it
+/// stays just above the field however tall that is.
+fn feed(p: Panel) -> View {
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .relative()
+        .child(messages(p))
+        .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
+}
+
 fn messages(p: Panel) -> AnyElement {
+    let phone = cfg!(target_os = "android");
     list(move || p.rows(), move |at| {
         // Every new message changes the list; a cell is drawn again only when
         // its own line changes (another line, or a moderator's deletion).
@@ -1111,7 +1168,23 @@ fn messages(p: Panel) -> AnyElement {
     })
     .on_scroll(move |e: &ScrollEvent| {
         p.on_scroll(e);
-        p.user_scroll.replace(false);
+        if !phone {
+            p.user_scroll.replace(false);
+        }
+    })
+    // A finger is heard once for all the scrolls of its drag, then once for
+    // those of its glide.
+    .when(phone, |v| {
+        v.on_scroll_drag_end(move |_: &Point<Points>| {
+            p.user_scroll.replace(false);
+        })
+        .on_momentum_start(move |_: &Point<Points>| {
+            p.user_scroll.replace(true);
+        })
+        .on_momentum_end(move |_: &Point<Points>| {
+            p.user_scroll.replace(false);
+        })
+        .on_touch(move |e: &TouchEvent| p.on_touch(e))
     })
     .flex_1()
     .min_h(px(0.0))
@@ -1137,7 +1210,21 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
         l.login != me && (l.reply.as_ref().is_some_and(|r| r.user_login == me) || mentions(&l.message, me))
     });
     let channel_id = p.channel_id();
-    let mut v = view().group().relative().py(px(2.0)).select_text();
+    let mut v = view().group().relative().py(px(2.0));
+    let answers = p.logged_in() && l.can_reply();
+    // A finger has no hover for the button: a long press answers, in place of
+    // the one that selects the text.
+    if cfg!(target_os = "android") && answers {
+        let (target, id) = (Line::clone(l), l.id.clone());
+        v = v
+            .on_long_press(move |_: &PressEvent| {
+                haptic(Haptic::Impact(HapticImpact::Medium));
+                p.start_reply(&target);
+            })
+            .style_when(move || p.reply_to.with(|r| r.as_ref().is_some_and(|r| r.msg_id == id)), |s| s.bg(c(HOVER)));
+    } else {
+        v = v.select_text();
+    }
     if mention {
         v = v
             .mx(px(-8.0))
@@ -1171,7 +1258,7 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
         );
     }
     v = v.child(message_text(p, l, &channel_id));
-    if p.logged_in() && l.can_reply() {
+    if answers && !cfg!(target_os = "android") {
         v = v.child(reply_button(p, Line::clone(l)));
     }
     v.into_element()
@@ -1225,17 +1312,31 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
 
 /// An emote at the height of a line. A remote image has no width until it
 /// loads: it starts square, and later ones at the width it turned out to have.
-fn emote_image(hub: Hub, url: String) -> nsh_core::element::Image {
+fn emote_image(hub: Hub, url: String) -> EmoteImage {
     let width = signal(hub.emote_widths.with(|w| w.get(&url).copied()).unwrap_or(EMOTE_HEIGHT));
     let key = url.clone();
-    image(url).test_id("emote").h(px(EMOTE_HEIGHT)).w(move || px(width.get())).mx(px(2.0)).align_middle().on_load(move |size: &Size<DevicePixels>| {
-        let real = emote_width(size.width.0, size.height.0);
+    let sized = move |w: i32, h: i32| {
+        let real = emote_width(w, h);
         hub.emote_widths.with(|w| w.insert(key.clone(), real));
         if (width.get_untracked() - real).abs() > 0.5 {
             width.set(real);
         }
-    })
+    };
+    #[cfg(not(target_os = "android"))]
+    let img = image(url).on_load(move |size: &Size<DevicePixels>| sized(size.width.0, size.height.0));
+    // NSH redraws the screen at its full speed while one moves there.
+    #[cfg(target_os = "android")]
+    let img = native(crate::emote_view::NAME).prop("url", serde_json::json!(url)).on_native_event(move |e: &NativeEvent| {
+        let side = |k| e.data.get(k).and_then(serde_json::Value::as_i64).and_then(|v| i32::try_from(v).ok()).unwrap_or(0);
+        sized(side("w"), side("h"));
+    });
+    img.test_id("emote").h(px(EMOTE_HEIGHT)).w(move || px(width.get())).mx(px(2.0)).align_middle()
 }
+
+#[cfg(not(target_os = "android"))]
+type EmoteImage = nsh_core::element::Image;
+#[cfg(target_os = "android")]
+type EmoteImage = nsh_core::element::NativeView;
 
 /// The width of an image of `w` by `h` pixels shown at an emote's height.
 #[allow(clippy::cast_precision_loss, reason = "an image's size")]
@@ -1276,7 +1377,7 @@ fn scroll_button(p: Panel) -> View {
         .absolute()
         .left(px(0.0))
         .right(px(0.0))
-        .bottom(px(144.0))
+        .bottom(px(12.0))
         .flex_row()
         .justify_center()
         .pointer_events(PointerEvents::BoxNone)
@@ -1296,75 +1397,73 @@ fn scroll_button(p: Panel) -> View {
 }
 
 fn composer(p: Panel) -> View {
+    let phone = cfg!(target_os = "android");
     let usable = move || p.logged_in() && p.connected();
     let can_send = move || usable() && !p.draft.with(|d| d.trim().is_empty());
-    view()
+    let field = input()
+        .element_ref(&p.field)
+        .test_id("chat-input")
+        .multiline(true)
+        .submit_behavior(SubmitBehavior::Submit)
+        .min_h(px(44.0))
+        .max_h(px(160.0))
+        .p(px(8.0))
+        .text_size(px(14.0))
+        .line_height(px(20.0))
+        .text_color(c(FG))
+        .bg(c(BASE))
+        .border_1()
+        .border_color(c(BORDER))
+        .rounded(px(6.0))
+        .focus(|s| s.border_color(c(TWITCH)))
+        .placeholder_color(rgb(MUTED).opacity(0.4).to_hsla())
+        .placeholder(move || {
+            t(if !p.logged_in() {
+                "chat.loginToChat"
+            } else if !p.connected() {
+                "chat.connecting"
+            } else {
+                "chat.placeholder"
+            })
+        })
+        .readonly(move || !usable())
+        .opacity(move || if usable() { 1.0_f32 } else { 0.5 })
+        .value(move || p.draft.get())
+        .on_change(move |s: &str| p.draft.set(s.to_owned()))
+        .on_key_press(move |k: &str| {
+            if k == "Escape" {
+                p.reply_to.set(None);
+            }
+        })
+        .on_submit(move |_: &str| p.send());
+    let send = view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(if phone { 14.0 } else { 16.0 }))
+        .py(px(if phone { 14.0 } else { 6.0 }))
+        .rounded(px(6.0))
+        .bg(c(TWITCH))
+        .hover(|s| s.bg(c(TWITCH_DARK)))
+        .shadow_lg()
+        .shadow_color(ca(TWITCH, 0.2))
+        .opacity(move || if can_send() { 1.0_f32 } else { 0.5 })
+        .cursor(move || if can_send() { Cursor::Pointer } else { Cursor::NotAllowed })
+        .test_id("chat-send")
+        .on_press(move || p.send())
+        .child(lucide(Lucide::Send, 16.0, WHITE))
+        .child((!phone).then(|| tl("chat.send", 13.0, WHITE).font_weight(FontWeight::BOLD)));
+    let body = view()
         .flex_none()
-        .p(px(12.0))
+        .p(px(if phone { 8.0 } else { 12.0 }))
         .border_t_1()
         .border_color(c(BORDER))
-        .child(dynamic(move || p.reply_to.get().map(|r| reply_bar(p, &r))))
-        .child(
-            view().mb(px(12.0)).child(
-                input()
-                    .element_ref(&p.field)
-                    .test_id("chat-input")
-                    .multiline(true)
-                    .submit_behavior(SubmitBehavior::Submit)
-                    .min_h(px(44.0))
-                    .max_h(px(160.0))
-                    .p(px(8.0))
-                    .text_size(px(14.0))
-                    .line_height(px(20.0))
-                    .text_color(c(FG))
-                    .bg(c(BASE))
-                    .border_1()
-                    .border_color(c(BORDER))
-                    .rounded(px(6.0))
-                    .focus(|s| s.border_color(c(TWITCH)))
-                    .placeholder_color(rgb(MUTED).opacity(0.4).to_hsla())
-                    .placeholder(move || {
-                        t(if !p.logged_in() {
-                            "chat.loginToChat"
-                        } else if !p.connected() {
-                            "chat.connecting"
-                        } else {
-                            "chat.placeholder"
-                        })
-                    })
-                    .readonly(move || !usable())
-                    .opacity(move || if usable() { 1.0_f32 } else { 0.5 })
-                    .value(move || p.draft.get())
-                    .on_change(move |s: &str| p.draft.set(s.to_owned()))
-                    .on_key_press(move |k: &str| {
-                        if k == "Escape" {
-                            p.reply_to.set(None);
-                        }
-                    })
-                    .on_submit(move |_: &str| p.send()),
-            ),
-        )
-        .child(
-            view().flex_row().items_center().justify_end().child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(16.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(c(TWITCH))
-                    .hover(|s| s.bg(c(TWITCH_DARK)))
-                    .shadow_lg()
-                    .shadow_color(ca(TWITCH, 0.2))
-                    .opacity(move || if can_send() { 1.0_f32 } else { 0.5 })
-                    .cursor(move || if can_send() { Cursor::Pointer } else { Cursor::NotAllowed })
-                    .test_id("chat-send")
-                    .on_press(move || p.send())
-                    .child(lucide(Lucide::Send, 16.0, WHITE))
-                    .child(tl("chat.send", 13.0, WHITE).font_weight(FontWeight::BOLD)),
-            ),
-        )
+        .child(dynamic(move || p.reply_to.get().map(|r| reply_bar(p, &r))));
+    // A phone has no height to spare: the button sits beside the field.
+    if phone {
+        return body.child(view().flex_row().items_end().gap(px(8.0)).child(view().flex_1().min_w(px(0.0)).child(field)).child(send));
+    }
+    body.child(view().mb(px(12.0)).child(field)).child(view().flex_row().items_center().justify_end().child(send))
 }
 
 fn reply_bar(p: Panel, r: &ReplyParent) -> View {
@@ -1410,7 +1509,7 @@ fn spam(ctx: Ctx, hub: Hub, rate: u32) {
     let per_tick = (rate / 10).max(1);
     set_interval(Duration::from_millis(100), move || {
         let Some(channel) = ctx.focused() else { return };
-        let Some(tx) = EVENTS.get() else { return };
+        let tx = hub.events.with(|t| t.clone());
         let emotes: Vec<String> = hub.global_third.with_untracked(|m| m.keys().take(40).cloned().collect());
         for _ in 0..per_tick {
             let n = sent.get() + 1;

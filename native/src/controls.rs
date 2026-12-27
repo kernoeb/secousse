@@ -27,9 +27,24 @@ pub const TINY: f32 = 300.0;
 /// The widths the skip buttons need: live, and rewound, when more of them show.
 const SKIPS_LIVE: f32 = 360.0;
 const SKIPS_REWOUND: f32 = 500.0;
+/// Below this a phone, once rewound, has room for the skips back or the quality.
+const PHONE_QUALITY: f32 = 384.0;
 const TICK: Duration = Duration::from_millis(500);
 const SLIDER_WIDTH: f32 = 80.0;
 const THUMB: f32 = 12.0;
+
+/// The player's part in a phone's screen: it can be dragged to a corner.
+#[derive(Clone)]
+pub struct Phone {
+    /// Makes the layer over the video take the drag.
+    pub drag: Rc<dyn Fn(View) -> View>,
+    /// Too small for controls: in the corner, or over another app.
+    pub bare: Memo<bool>,
+    /// Set by the player: a stream is on, and not paused.
+    pub playing: Signal<bool>,
+    /// Counts the presses of the small window's button.
+    pub presses: Signal<u32>,
+}
 
 pub struct Options {
     /// Muted because another tile has the focus.
@@ -39,6 +54,8 @@ pub struct Options {
     pub compact: Memo<bool>,
     /// The fullscreen state the button and a double click toggle, if any.
     pub fullscreen: Option<Signal<bool>>,
+    /// What a phone adds to it.
+    pub phone: Option<Phone>,
     /// Where the player is, for its rewind controls.
     pub rewind: Option<crate::seekbar::Slot>,
     /// A click on the video: a grid tile takes the focus.
@@ -123,7 +140,7 @@ struct State {
 }
 
 pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
-    let Options { force_muted, compact, fullscreen, rewind, focus } = opts;
+    let Options { force_muted, compact, fullscreen, rewind, focus, phone } = opts;
     let force = computed(force_muted);
     let volume = ctx.prefs.with_untracked(|p| p.volume);
     let s = State {
@@ -152,9 +169,14 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
     let ch = channel.to_owned();
     view().flex_1().min_h(px(0.0)).min_w(px(0.0)).bg(c(0)).child(dynamic(move || {
         if offline.get() {
-            offline_view(ctx, &ch).into_element()
+            let page = offline_view(ctx, &ch);
+            match &phone {
+                Some(p) => (p.drag)(page),
+                None => page,
+            }
+            .into_element()
         } else {
-            live_view(ctx, &ch, s, force, compact, fullscreen, rewind, focus.clone()).into_element()
+            live_view(ctx, &ch, s, force, compact, fullscreen, rewind, focus.clone(), phone.clone()).into_element()
         }
     }))
 }
@@ -192,7 +214,23 @@ fn live_view(
     fullscreen: Option<Signal<bool>>,
     slot: Option<crate::seekbar::Slot>,
     focus: Option<Rc<dyn Fn()>>,
+    phone: Option<Phone>,
 ) -> View {
+    let bare = phone.as_ref().map(|p| p.bare);
+    if let Some((playing, presses)) = phone.as_ref().map(|p| (p.playing, p.presses)) {
+        effect(move || {
+            let on = !s.paused.get();
+            playing.set(on);
+        });
+        let seen = stored(presses.get_untracked());
+        effect(move || {
+            let n = presses.get();
+            if seen.replace(n) != n {
+                s.paused.update(|p| *p = !*p);
+            }
+        });
+        cleanup(move || playing.set(false));
+    }
     let focus_layer = focus.clone();
     let idle = Idle::new();
     let rewind = slot.map(|slot| crate::seekbar::attach(ctx, slot, channel, idle));
@@ -205,7 +243,7 @@ fn live_view(
     });
     let dragging = move || rewind.is_some_and(crate::seekbar::Rewind::dragging);
     // A memo: controls rebuilt while they stay shown would drop a drag on the timeline.
-    let shown = computed(move || idle.active.get() || s.paused.get() || s.menu.get() || s.volume_held.get() || dragging());
+    let shown = computed(move || !bare.is_some_and(|b| b.get()) && (idle.active.get() || s.paused.get() || s.menu.get() || s.volume_held.get() || dragging()));
     let show = move || shown.get();
     let rewound = move || rewind.is_some_and(crate::seekbar::Rewind::rewound);
     let saved_height = ctx.prefs.with_untracked(|p| p.preferred_quality_height);
@@ -214,12 +252,14 @@ fn live_view(
         None if !s.initialized.get() && saved_height > 0 => json!(saved_height),
         None => serde_json::Value::Null,
     };
+    // A phone app out of sight plays nothing; back, it is live again.
+    let away = || cfg!(target_os = "android") && lifecycle() == nsh_core::element::Lifecycle::Background;
     let player = native(crate::player::NAME)
         .test_id(&format!("video-{channel}"))
         .prop("channel", json!(channel))
         .prop("muted", move || json!(s.muted.get()))
         .prop("volume", move || json!(s.volume.get()))
-        .prop("paused", move || json!(s.paused.get()))
+        .prop("paused", move || json!(s.paused.get() || away()))
         .prop("quality", quality)
         .prop("rewind", move || rewind.map_or(serde_json::Value::Null, super::seekbar::Rewind::prop))
         .on_native_event(move |e: &NativeEvent| {
@@ -232,6 +272,8 @@ fn live_view(
                     }
                 }
                 "levels" => take_levels(ctx, s, &e.data),
+                // A call, another app's sound, unplugged headphones.
+                "interrupted" => s.paused.set(true),
                 _ => {}
             }
             if let Some(r) = rewind {
@@ -262,7 +304,7 @@ fn live_view(
         // hears it: the focus is done here.
         .child({
             let focus = focus_layer;
-            view()
+            let layer = view()
                 .absolute()
                 .inset(px(0.0))
                 .test_id(&format!("video-layer-{channel}"))
@@ -272,12 +314,21 @@ fn live_view(
                     }
                 })
                 .on_press(move |e: &PressEvent| {
+                    // A finger has no pointer to move: a tap shows the
+                    // controls, another one hides them.
+                    if cfg!(target_os = "android") && e.clicks < 2 {
+                        if idle.active.get_untracked() { idle.reset() } else { idle.mark() }
+                    }
                     if e.clicks == 2
                         && let Some(full) = untracked(fullscreen)
                     {
                         full.update(|f| *f = !*f);
                     }
-                })
+                });
+            match &phone {
+                Some(p) => (p.drag)(layer),
+                None => layer,
+            }
         })
         // Dimmed with its text before the first frame; a stall after it shows
         // only the spinner, as `VideoPlayer.tsx`.
@@ -285,9 +336,10 @@ fn live_view(
             if !s.loading.get() {
                 return None;
             }
-            let v = view().absolute().inset(px(0.0)).items_center().justify_center();
+            // The video under it still takes the clicks and the drags.
+            let v = view().absolute().inset(px(0.0)).items_center().justify_center().pointer_events(PointerEvents::None);
             Some(if s.shown_frame.get() {
-                v.pointer_events(PointerEvents::None).child(lucide(Lucide::LoaderCircle, 40.0, TWITCH).animate_spin())
+                v.child(lucide(Lucide::LoaderCircle, 40.0, TWITCH).animate_spin())
             } else {
                 v.bg(ca(0, 0.5))
                     .gap(px(12.0))
@@ -299,7 +351,13 @@ fn live_view(
             let n = stream.get()?;
             show().then(|| live_badge(n, rewound, move || !compact.get() || wide.get()))
         }))
-        .child(dynamic(move || show().then(|| controls(ctx, s, force, compact, fullscreen, rewind, width))))
+        .child(dynamic(move || {
+            show().then(|| {
+                let bar = controls(ctx, s, force, compact, fullscreen, rewind, width);
+                // A finger does not hover: only its touches say that the bar is in use.
+                bar.when(cfg!(target_os = "android"), |v| v.on_touch(move |_: &TouchEvent| idle.mark()))
+            })
+        }))
 }
 
 /// LIVE and the viewer count, top left; grey with a dim dot while rewound.
@@ -474,8 +532,11 @@ fn controls(
     });
     // A memo: each info refresh would rebuild the timeline, even under a drag.
     let seekable = rewind.map(|rw| (rw, computed(move || rw.visible())));
-    let tiny = computed(move || width.get() < TINY && rewind.is_some_and(crate::seekbar::Rewind::rewound));
+    let phone = cfg!(target_os = "android");
+    let tiny = computed(move || width.get() < if phone { PHONE_QUALITY } else { TINY } && rewind.is_some_and(crate::seekbar::Rewind::rewound));
     let skips = computed(move || width.get() >= if rewind.is_some_and(crate::seekbar::Rewind::rewound) { SKIPS_REWOUND } else { SKIPS_LIVE });
+    // A phone has no arrow keys. Were they to go, a second tap on "30" would land on "LIVE".
+    let backs = computed(move || skips.get() || (phone && width.get() >= SKIPS_LIVE));
     view()
         .absolute()
         .bottom(px(0.0))
@@ -493,7 +554,7 @@ fn controls(
                 .gap(px(4.0))
                 .child(play)
                 .child(volume)
-                .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| crate::seekbar::buttons(rw, skips)))))
+                .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| crate::seekbar::buttons(rw, skips, backs)))))
                 .child(view().flex_1())
                 .child(dynamic(move || (!tiny.get()).then(quality)))
                 .child(full),
@@ -567,6 +628,7 @@ fn quality_menu(ctx: Ctx, s: State, anchor: &ElementRef) -> Overlay {
         // Above the timeline.
         .offset(px(16.0))
         .on_press_outside(move |_: &Point<Points>| s.menu.set(false))
+        .on_cancel(move || s.menu.set(false))
         .child(
             view()
                 .min_w(px(140.0))
