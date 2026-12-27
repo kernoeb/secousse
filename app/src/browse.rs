@@ -23,17 +23,17 @@ pub fn browse(ctx: Ctx) -> Scroll {
     let empty = move || {
         view().flex_row().items_center().gap(px(4.0)).child(tl("browse.empty", 14.0, MUTED)).child(retry(ctx))
     };
-    page(ctx, ctx.top, move || ctx.top_loading.get(), move || if ctx.me.with(Option::is_some) { "browse.liveChannels" } else { "browse.topLive" }, empty)
+    page(ctx, ctx.top, move || ctx.top_loading.get(), "browse.topLive", empty)
 }
 
 /// The followed channels that are live, as cards.
 #[cfg(target_os = "android")]
 pub fn following(ctx: Ctx) -> Scroll {
     let empty = move || view().child(dynamic(move || tl(if ctx.me.with(Option::is_some) { "sidebar.noLiveFollowed" } else { "sidebar.loginForFollowed" }, 14.0, MUTED)));
-    page(ctx, ctx.followed, move || ctx.followed_pending(), || "nav.following", empty)
+    page(ctx, ctx.followed, move || ctx.followed_pending(), "nav.following", empty)
 }
 
-fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: impl Fn() -> bool + 'static, title: impl Fn() -> &'static str + 'static, empty: impl Fn() -> View + 'static) -> Scroll {
+fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: impl Fn() -> bool + 'static, title: &'static str, empty: impl Fn() -> View + 'static) -> Scroll {
     // The width the cards are laid out for: it waits for the end of a
     // sidebar slide, as laying them out 60 times a second made the
     // thumbnails flicker. Meanwhile the grid is scaled to fit.
@@ -71,7 +71,7 @@ fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: impl Fn() -> bool + '
         view()
             .p(px(PADDING))
             .child(
-                text(move || t(title()))
+                text(move || t(title))
                     .text_size(px(24.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(FG))
