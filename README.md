@@ -33,6 +33,10 @@
 **On Android**, one stream plays at a time, with its chat. Drag the video down to keep it in a corner while you browse, or leave the app to keep it in a small window over the others (Android 12 or later). There is no grid.
 
 <p align="center">
+  <img src="docs/screenshot-android.jpg" alt="Secousse on a phone: a live with its chat, and the list of lives with the video in a corner" width="900">
+</p>
+
+<p align="center">
   <img src="docs/screenshot-grid.jpg" alt="Secousse playing four lives in a grid, with the chat of the selected one" width="900">
 </p>
 
