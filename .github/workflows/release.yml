@@ -52,7 +52,8 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-26
+    # GitHub often has no Apple Silicon machine free.
+    runs-on: macos-26-intel
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.version.outputs.version }}
