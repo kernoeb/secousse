@@ -34,6 +34,7 @@ ${languages.map((l) => `<link rel="alternate" hreflang="${l}" href="${site}/${l}
 <link rel="stylesheet" href="/style.css">
 <script src="/system.js"></script>
 <script src="/download.js" defer></script>
+<script src="/title.js" defer></script>
 </head>
 <body>
 <header class="hero">

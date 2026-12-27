@@ -68,7 +68,7 @@ footer p+p,footer nav{display:flex;flex-wrap:wrap;gap:.5rem 1.6rem;margin-top:1r
 /* One jolt as the page opens. */
 @media (prefers-reduced-motion:no-preference){
   .trace{animation:draw 1.5s cubic-bezier(.3,.1,.2,1) both}
-  .title h1 span span{animation:jolt .9s calc(.22s + var(--i)*45ms) both}
+  .title h1 span span{animation:jolt .8s calc(.2s + var(--i)*45ms) ease-in-out backwards}
 }
 @keyframes draw{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
-@keyframes jolt{0%,100%{font-stretch:100%;transform:none}18%{font-stretch:145%;transform:translateY(-9%)}38%{font-stretch:62%;transform:translateY(7%)}58%{font-stretch:122%;transform:translateY(-3%)}78%{font-stretch:92%;transform:translateY(1%)}}
+@keyframes jolt{0%,100%{font-stretch:100%;transform:none}28%{font-stretch:114%;transform:translateY(-2.5%)}62%{font-stretch:95%;transform:translateY(1%)}}
