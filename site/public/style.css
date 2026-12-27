@@ -23,10 +23,11 @@ p{max-width:60ch;text-wrap:pretty}
 .intro{display:flex;flex-wrap:wrap;gap:2rem 4rem;justify-content:space-between;align-items:flex-start;padding-block:1rem clamp(2.5rem,5vw,4rem)}
 .lead{font-size:clamp(1.25rem,2.1vw,1.6rem);line-height:1.4;max-width:30ch;flex:1 1 20rem}
 .get p{font-size:1rem;margin-top:.8rem;max-width:34ch;color:#fffd}
-.button{display:inline-block;background:#fff;color:var(--deep);font:800 1.2rem/1 Anybody,system-ui,sans-serif;padding:calc(1.15rem + .12em) 1.6rem 1.15rem;border-radius:.7rem;text-decoration:none}
+.button{display:inline-block;background:#fff;color:var(--deep);font:800 1.2rem/20px Anybody,system-ui,sans-serif;padding:20px 1.6rem 17px;border-radius:.7rem;text-decoration:none}
 /* The font's capitals sit .06em above the middle of their line. */
 .icon{width:1.2em;height:1.2em;fill:currentColor;flex:none;translate:0 -.06em}
 .button:has(.icon),.systems h3{display:inline-flex;align-items:center;justify-content:center;gap:.55em}
+.button .icon{translate:0 -1.5px}
 .button:hover{background:var(--lilac)}
 .window{border-radius:clamp(6px,1.1vw,12px);box-shadow:0 2rem 5rem #0f0a3599}
 .stage{position:relative}
