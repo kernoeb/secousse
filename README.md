@@ -7,11 +7,11 @@
 <p align="center">A native Twitch client for macOS, Windows, Linux and Android.</p>
 
 <p align="center">
-  <a href="https://github.com/kernoeb/secousse/releases/latest"><img src="https://img.shields.io/github/v/release/kernoeb/secousse" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-lightgrey" alt="Platform: macOS, Windows, Linux and Android">
-  <img src="https://img.shields.io/badge/built%20with-Rust-orange?logo=rust" alt="Built with Rust">
-  <img src="https://img.shields.io/badge/built%20with-NSH-6f42c1" alt="Built with NSH">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a>
+  <a href="https://github.com/kernoeb/secousse/releases/latest"><img src="https://badgen.net/github/release/kernoeb/secousse" alt="Latest release"></a>
+  <img src="docs/badges/platform.svg" alt="Platform: macOS, Windows, Linux and Android">
+  <img src="docs/badges/rust.svg" alt="Built with Rust">
+  <img src="docs/badges/nsh.svg" alt="Built with NSH">
+  <a href="LICENSE"><img src="docs/badges/licence.svg" alt="MIT licence"></a>
 </p>
 
 <p align="center">
