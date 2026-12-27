@@ -1,23 +1,23 @@
-name: Native release
+name: Release
 
-# A `native-v1.2.3` tag builds the native app as version 1.2.3 and puts it in a
-# draft release, with the update files of both apps. Not a `v` tag: that one
-# releases the Tauri app. A push to the branch only tries it, with throwaway keys.
+# A `v1.2.3` tag builds version 1.2.3 and puts it in a draft release, with the
+# update files of this app and of the earlier Tauri one. A push to `main`
+# only tries it, with throwaway keys.
 on:
   push:
-    tags: ["native-v*"]
+    tags: ["v*"]
     branches: [main]
     paths:
-      - .github/workflows/native-release.yml
-      - .github/workflows/native-android.yml
-      - native/tools/release-files.sh
-      - native/tools/migrate.nsi
+      - .github/workflows/release.yml
+      - .github/workflows/android.yml
+      - app/tools/release-files.sh
+      - app/tools/migrate.nsi
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-release-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
@@ -37,10 +37,10 @@ jobs:
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'native-v9.0.0' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v9.0.0' }}
         run: |
-          version=${TAG#native-v}
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not native-v1.2.3"; exit 1; }
+          version=${TAG#v}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not v1.2.3"; exit 1; }
           # Neither app installs a version that is not above its own.
           last=${LAST_TAURI#v}
           if [ "$version" = "$last" ] || [ "$(printf '%s\n' "$last" "$version" | sort -V | tail -1)" != "$version" ]; then
@@ -52,7 +52,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -63,12 +63,12 @@ jobs:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native
+          workspaces: app
       - uses: native-shell/setup-nsh@v1
         with:
           version: 0.11.1
       - run: |
-          cd native
+          cd app
           jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
           nsh package --target macos --arch arm64 --sign - -o ../out
       - run: |
@@ -98,12 +98,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native
+          workspaces: app
       - uses: native-shell/setup-nsh@v1
         with:
           version: 0.11.1
       - run: |
-          cd native
+          cd app
           jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
           nsh package --target windows -o ../out
       - run: |
@@ -116,7 +116,7 @@ jobs:
         run: |
           $nsis = 'C:\Program Files (x86)\NSIS\makensis.exe'
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Select-Object -Last 2 }
-          & $nsis /V2 "/DSETUP=$PWD\files\Secousse-$env:VERSION-windows-x64-setup.exe" "/DOUT=$PWD\files\Secousse-from-tauri.exe" native\tools\migrate.nsi
+          & $nsis /V2 "/DSETUP=$PWD\files\Secousse-$env:VERSION-windows-x64-setup.exe" "/DOUT=$PWD\files\Secousse-from-tauri.exe" app\tools\migrate.nsi
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
@@ -136,7 +136,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native
+          workspaces: app
       - uses: native-shell/setup-nsh@v1
         with:
           version: 0.11.1
@@ -145,7 +145,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - run: |
           mkdir files
-          cd native
+          cd app
           jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
           nsh package --target linux --format deb -o ../out
           tools/linux-deb.sh ../out/secousse_*.deb
@@ -159,7 +159,7 @@ jobs:
 
   android:
     needs: version
-    uses: ./.github/workflows/native-android.yml
+    uses: ./.github/workflows/android.yml
     with:
       version: ${{ needs.version.outputs.version }}
     secrets: inherit
@@ -194,19 +194,19 @@ jobs:
           keys=$(mktemp -d)
           trap 'rm -r "$keys"' EXIT
           export NATIVE_KEY=$keys/native.secret
-          jq --arg v "$VERSION" '.version = $v' native/nsh.json > new.json && mv new.json native/nsh.json
+          jq --arg v "$VERSION" '.version = $v' app/nsh.json > new.json && mv new.json app/nsh.json
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             [ -n "$NATIVE_SECRET" ] || { echo "::error::the secret NATIVE_UPDATE_KEY is missing"; exit 1; }
             (umask 077; printf '%s\n' "$NATIVE_SECRET" > "$NATIVE_KEY")
           else
             nsh keygen "$keys/native" > /dev/null
-            jq --arg k "$(cat "$keys/native.pub")" '.updater.publicKey = $k' native/nsh.json > new.json && mv new.json native/nsh.json
+            jq --arg k "$(cat "$keys/native.pub")" '.updater.publicKey = $k' app/nsh.json > new.json && mv new.json app/nsh.json
             bunx @tauri-apps/cli@2.12.4 signer generate --ci -p test -w "$keys/tauri.key" > /dev/null
             TAURI_SIGNING_PRIVATE_KEY=$(cat "$keys/tauri.key"); export TAURI_SIGNING_PRIVATE_KEY
             export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test
             TAURI_PUBLIC_KEY=$(cat "$keys/tauri.key.pub"); export TAURI_PUBLIC_KEY
           fi
-          native/tools/release-files.sh files "native-v$VERSION" "$LAST_TAURI"
+          app/tools/release-files.sh files "v$VERSION" "$LAST_TAURI"
           ls -l files
           for f in files/*.json; do echo "$f"; jq -c '.version, (.platforms // {} | map_values(.url))' "$f"; done
       - uses: actions/upload-artifact@v7
@@ -232,4 +232,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" files/* -R ${{ github.repository }} --draft --verify-tag \
-            --title "Secousse ${GITHUB_REF_NAME#native-}" --notes "See the assets to download and install this version."
+            --title "Secousse $GITHUB_REF_NAME" --notes "See the assets to download and install this version."

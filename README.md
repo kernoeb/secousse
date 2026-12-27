@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="native/assets/icon-macos.png" width="128" height="128" alt="Secousse icon">
+  <img src="app/assets/icon-macos.png" width="128" height="128" alt="Secousse icon">
 </p>
 
 <h1 align="center">Secousse</h1>
@@ -84,14 +84,14 @@ On an Intel Mac, an older macOS or another Linux, [version 0.4.5](https://github
 
 ## Build from source
 
-You need [Rust](https://rustup.rs/). On Linux, first install the packages listed in [`native/README.md`](native/README.md).
+You need [Rust](https://rustup.rs/). On Linux, first install the packages listed in [`app/README.md`](app/README.md).
 
 ```sh
-cd native
+cd app
 cargo run --release
 ```
 
-[`native/README.md`](native/README.md) also explains the tests, the logs and the releases.
+[`app/README.md`](app/README.md) also explains the tests, the logs and the releases.
 
 ## Thanks
 

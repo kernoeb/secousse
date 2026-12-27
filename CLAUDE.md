@@ -6,9 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Secousse is a native desktop Twitch client for macOS, Windows and Linux, written in Rust with [NSH](https://nsh.dev). No web view.
 
-- `native/core`: Twitch, chat, emotes and login, without any interface.
-- `native/src`: the interface and the player. Only `player/av.rs` (macOS), `player/wmf.rs` (Windows) and `player/gst.rs` (Linux) differ by system.
-- `native/README.md`: how to build, test, log and release. Read it first.
+- `app/core`: Twitch, chat, emotes and login, without any interface.
+- `app/src`: the interface and the player. Only `player/av.rs` (macOS), `player/wmf.rs` (Windows) and `player/gst.rs` (Linux) differ by system.
+- `app/README.md`: how to build, test, log and release. Read it first.
 
 App identifier: `com.kernoeb.secousse`, shared with the earlier Tauri app: changing it breaks the update from that app and the kept login.
 
@@ -20,7 +20,7 @@ The OAuth token lives in the Keychain (through `/usr/bin/security`: an entry of 
 
 ## Twitch API limits
 
-**Two Twitch APIs** in `native/core/src/twitch.rs`:
+**Two Twitch APIs** in `app/core/src/twitch.rs`:
 - GQL (internal client ID, never authenticated): stream info, top streams, search, playback tokens, badges, watch reports. The endpoint is `https://gql.twitch.tv/gql` with **no trailing slash**: `/gql/` returns a `text/plain` 404, which reqwest reports as `error decoding response body`.
 - Helix (our client ID and the OAuth token): self info, followed channels, follow status, Twitch emotes.
 
@@ -41,4 +41,4 @@ The OAuth token lives in the Keychain (through `/usr/bin/security`: an entry of 
 
 ## Releases
 
-A `native-v1.2.3` tag builds a **draft** release. Publishing it updates everyone, so never publish without being asked. Each release must carry the update files listed in `native/README.md`: without them, updates stop.
+A `v1.2.3` tag builds a **draft** release. Publishing it updates everyone, so never publish without being asked. Each release must carry the update files listed in `app/README.md`: without them, updates stop.

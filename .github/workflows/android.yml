@@ -1,10 +1,10 @@
-name: Native Android
+name: Android
 
 # Builds the Android app: on a pull request to check it, with a throwaway key,
-# and for a release (`native-release.yml`), with ours.
+# and for a release (`release.yml`), with ours.
 on:
   pull_request:
-    paths: ["native/**", ".github/workflows/native-android.yml"]
+    paths: ["app/**", ".github/workflows/android.yml"]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-android-${{ github.ref }}
+  group: android-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
@@ -26,7 +26,7 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: native
+        working-directory: app
     env:
       VERSION: ${{ inputs.version || '0.0.1' }}
       # Our key's certificate: Android refuses an update signed by another.
@@ -38,7 +38,7 @@ jobs:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native
+          workspaces: app
       - uses: native-shell/setup-nsh@v1
         with:
           version: 0.11.1
