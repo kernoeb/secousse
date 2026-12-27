@@ -9,10 +9,11 @@ use secousse_core::model::{Channel, Guest};
 use crate::i18n::{compact, t, tf};
 use crate::state::{Ctx, Tab};
 use crate::style::{BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, WHITE, c, ca, label, tl};
-use crate::widgets::{Actions, avatar, channel_actions, live_dot, lucide, play_hint, play_or_add};
+use crate::widgets::{Actions, avatar, bone, channel_actions, live_dot, lucide, play_hint, play_or_add};
 
 const OPEN_W: f32 = 240.0;
 const CLOSED_W: f32 = 48.0;
+const SKELETON_ROWS: usize = 8;
 
 pub fn width(open: bool) -> f32 {
     if open { OPEN_W } else { CLOSED_W }
@@ -49,18 +50,16 @@ pub fn sidebar(ctx: Ctx) -> View {
                 .on_press(move || ctx.set_sidebar(!open()))
                 .child(lucide(Lucide::PanelLeft, 16.0, FG)),
         );
+    let loading = computed(move || if tab() == Tab::Following { ctx.followed_pending() } else { ctx.top_loading.get() });
     let rows = dynamic(move || {
         let following = tab() == Tab::Following;
-        let (list, loading) = if following {
-            (ctx.followed.get(), ctx.followed_loading.get())
-        } else {
-            (ctx.top.get(), ctx.top_loading.get())
-        };
-        if loading || list.is_empty() {
+        if loading.get() {
+            return skeleton(ctx, if following { "sidebar.loading" } else { "sidebar.loadingTop" }).into_element();
+        }
+        let list = if following { ctx.followed.get() } else { ctx.top.get() };
+        if list.is_empty() {
             // The top streams list shows nothing when empty: the browse page says it.
-            let words = if loading {
-                Some(if following { "sidebar.loading" } else { "sidebar.loadingTop" })
-            } else if !following {
+            let words = if !following {
                 None
             } else if ctx.me.with(Option::is_some) {
                 Some("sidebar.noLiveFollowed")
@@ -84,6 +83,26 @@ pub fn sidebar(ctx: Ctx) -> View {
         .border_color(c(BORDER))
         .child(header)
         .child(view().flex_1().min_h(px(0.0)).child(rows))
+}
+
+/// The rows' shapes while they load. `words` is for screen readers.
+fn skeleton(ctx: Ctx, words: &'static str) -> View {
+    let open = move || ctx.prefs.with(|p| p.sidebar_open);
+    let rows = (0..SKELETON_ROWS).map(move |_| {
+        view().flex_row().items_center().p(px(8.0)).child(avatar("", 32.0)).child(dynamic(move || {
+            open().then(|| {
+                view().ml(px(12.0)).flex_1().gap(px(6.0)).child(bone(12.0).w(px(110.0))).child(bone(10.0).w(px(70.0)))
+            })
+        }))
+    });
+    view()
+        .test_id("sidebar-skeleton")
+        .flex_1()
+        .overflow_hidden()
+        .accessible(true)
+        .label(move || t(words))
+        .animate_pulse()
+        .children(rows.collect::<Vec<_>>())
 }
 
 fn row(ctx: Ctx, ch: Channel) -> View {

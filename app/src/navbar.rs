@@ -366,6 +366,10 @@ pub fn account(ctx: Ctx) -> View {
         if let Some(m) = me.get() {
             return account_menu(ctx, m);
         }
+        // Not the login button yet: most of the time, someone is logged in.
+        if !ctx.auth_resolved.get() {
+            return avatar("", 32.0).animate_pulse();
+        }
         view()
             .flex_row()
             .items_center()

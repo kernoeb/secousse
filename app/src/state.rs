@@ -293,6 +293,12 @@ impl Ctx {
         });
     }
 
+    /// The followed list is not known yet: the login is being checked, or the
+    /// list loads.
+    pub fn followed_pending(self) -> bool {
+        !self.auth_resolved.get() || self.followed_loading.get()
+    }
+
     pub fn load_followed(self, refresh: bool) {
         let Some(me) = self.me.get_untracked() else {
             self.followed.set(Vec::new());
@@ -355,9 +361,12 @@ impl Ctx {
             } else {
                 None
             };
-            me.set(found);
-            resolved.set(true);
-            self.load_followed(false);
+            // Together: between them, a list would show as empty for an instant.
+            batch(|| {
+                me.set(found);
+                resolved.set(true);
+                self.load_followed(false);
+            });
         });
     }
 
@@ -379,6 +388,7 @@ impl Ctx {
                         log::warn!("login: {e}");
                     }
                     logging_in.set(false);
+                    self.auth_resolved.set(false);
                     #[cfg(target_os = "android")]
                     crate::android::come_back().await;
                     self.resolve_login();

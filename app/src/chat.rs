@@ -1418,7 +1418,9 @@ fn composer(p: Panel) -> View {
         .focus(|s| s.border_color(c(TWITCH)))
         .placeholder_color(rgb(MUTED).opacity(0.4).to_hsla())
         .placeholder(move || {
-            t(if !p.logged_in() {
+            t(if !p.ctx.auth_resolved.get() {
+                "chat.connecting"
+            } else if !p.logged_in() {
                 "chat.loginToChat"
             } else if !p.connected() {
                 "chat.connecting"
