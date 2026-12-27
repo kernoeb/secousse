@@ -60,6 +60,8 @@ ${languages.filter((l) => l !== lang).map((l) => `<meta property="og:locale:alte
 <link rel="preload" href="/hanken.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script src="/system.js"></script>
+<script src="/plausible.js" defer></script>
+<script async src="https://plausible.noewen.com/js/pa-_3bxJYu3LzOKht2qpvRSL.js"></script>
 <script src="/download.js" defer></script>
 <script src="/title.js" defer></script>
 </head>
@@ -81,8 +83,8 @@ ${Object.entries(systems).map(([id, name]) => `      <div class="for for-${id}">
     </div>
   </div>
   <div class="stage wrap">
-    <img class="window" src="/window.webp" srcset="/window-small.webp 1260w, /window.webp 2520w" sizes="${sizes}" width="2520" height="1147" alt="${t.windowAlt}">
-    <img class="phone" src="/phone-lives.webp" width="810" height="1800" alt="${t.livesAlt}">
+    <img class="window" src="/window-${lang}.webp" srcset="/window-${lang}-small.webp 1260w, /window-${lang}.webp 2520w" sizes="${sizes}" width="2520" height="1149" alt="${t.windowAlt}">
+    <img class="phone" src="/phone-lives-${lang}.webp" width="810" height="1800" alt="${t.livesAlt}">
   </div>
 </header>
 
@@ -90,7 +92,7 @@ ${Object.entries(systems).map(([id, name]) => `      <div class="for for-${id}">
   <section class="wrap grid">
     <h2>${t.grid[0]}</h2>
     <p>${t.grid[1]}</p>
-    <img class="window" src="/grid.webp" srcset="/grid-small.webp 1260w, /grid.webp 2520w" sizes="${sizes}" width="2520" height="1204" loading="lazy" alt="${t.gridAlt}">
+    <img class="window" src="/grid-${lang}.webp" srcset="/grid-${lang}-small.webp 1260w, /grid-${lang}.webp 2520w" sizes="${sizes}" width="2520" height="1205" loading="lazy" alt="${t.gridAlt}">
   </section>
 
   <section class="wrap facts">
@@ -103,7 +105,7 @@ ${t.facts.map(([title, text]) => `    <div><h3>${title}</h3><p>${text}</p></div>
         <h2>${t.android[0]}</h2>
         <p>${t.android[1]}</p>
       </div>
-      <img class="phone" src="/phone-chat.webp" width="810" height="1800" loading="lazy" alt="${t.chatAlt}">
+      <img class="phone" src="/phone-chat-${lang}.webp" width="810" height="1800" loading="lazy" alt="${t.chatAlt}">
     </div>
   </section>
 
