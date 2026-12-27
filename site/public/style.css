@@ -9,16 +9,16 @@ a{color:inherit;text-underline-offset:.2em}
 a:focus-visible,pre:focus-visible{outline:3px solid #fff;outline-offset:4px;border-radius:4px}
 .wrap{width:min(1120px,92vw);margin-inline:auto}
 h1,h2,h3{font-family:Anybody,system-ui,sans-serif;line-height:1.08;text-wrap:balance}
-h2{font-size:clamp(2rem,4.6vw,3.4rem);font-weight:800;font-stretch:115%;letter-spacing:-.02em}
+h2{font-size:clamp(1.8rem,3.8vw,2.7rem);font-weight:800;font-stretch:115%;letter-spacing:-.02em}
 h3{font-size:1.3rem;font-weight:700;font-stretch:110%}
 p{max-width:60ch;text-wrap:pretty}
 
 .hero{background:linear-gradient(135deg,var(--night) 0%,var(--violet) 48%,#6a3fc0 66%,var(--rose) 100%);padding-bottom:clamp(3rem,7vw,6rem)}
 .top{display:flex;justify-content:space-between;align-items:center;padding-block:1.75rem}
 .title{position:relative;padding-block:clamp(.5rem,2vw,1.5rem)}
-.title h1{font-size:clamp(3.4rem,14.6vw,11.6rem);font-weight:900;font-stretch:100%;letter-spacing:-.045em;line-height:.95;white-space:nowrap;position:relative}
+.title h1{font-size:clamp(3rem,10vw,7.5rem);font-weight:900;font-stretch:100%;letter-spacing:-.045em;line-height:.95;white-space:nowrap;position:relative}
 .title h1 span span{display:inline-block}
-.trace{display:block;width:100%;height:clamp(3rem,7vw,6rem);margin-top:clamp(.2rem,1vw,.8rem)}
+.trace{display:block;width:100%;height:clamp(2.6rem,5vw,4.4rem);margin-top:clamp(.2rem,.8vw,.6rem)}
 .trace path{fill:none;stroke:#ff9dbb;stroke-width:2.5;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .intro{display:flex;flex-wrap:wrap;gap:2rem 4rem;justify-content:space-between;align-items:flex-start;padding-block:1rem clamp(2.5rem,5vw,4rem)}
 .lead{font-size:clamp(1.25rem,2.1vw,1.6rem);line-height:1.4;max-width:30ch;flex:1 1 20rem}

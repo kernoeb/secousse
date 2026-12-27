@@ -42,7 +42,7 @@ export const texts = {
     download: 'Télécharger Secousse',
     downloadFor: 'Télécharger pour',
     any: 'Pour macOS, Windows, Linux et Android. Gratuit et open source.',
-    notes: { mac: 'Pour les Mac avec puce Apple, macOS 14 ou plus récent.', windows: 'Pour Windows 10 et 11.', android: 'Pour Android 8 ou plus récent.', linux: 'Pour Ubuntu 24.04 ou plus récent.' },
+    notes: { mac: 'Puce Apple, macOS 14 ou plus récent.', windows: 'Pour Windows 10 et 11.', android: 'Pour Android 8 ou plus récent.', linux: 'Pour Ubuntu 24.04 ou plus récent.' },
     others: 'Autres systèmes et installation',
     windowAlt: 'Secousse sur un Mac, avec les chaînes suivies à gauche, un live au centre et le chat à droite',
     livesAlt: 'Secousse sur un téléphone, avec la liste des lives et une vidéo dans le coin de l’écran',
