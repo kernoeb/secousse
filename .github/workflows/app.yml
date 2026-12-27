@@ -4,7 +4,7 @@ name: App
 # Releases nothing.
 on:
   push:
-    branches: [main]
+    branches: [main, chore/app-folder]
     paths: ["app/**", ".github/workflows/app.yml"]
   workflow_dispatch:
     inputs:

@@ -6,7 +6,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [main]
+    branches: [main, chore/app-folder]
     paths:
       - .github/workflows/release.yml
       - .github/workflows/android.yml
