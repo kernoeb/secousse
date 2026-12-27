@@ -652,16 +652,24 @@ fn quality_menu(ctx: Ctx, s: State, anchor: &ElementRef) -> Overlay {
 pub fn follow_window_fullscreen(full: Signal<bool>) {
     let win = current_window();
     let last = signal(full.get_untracked());
+    // What to go back to: a maximized window stays so.
+    let windowed = signal(WindowMode::Normal);
     let w = win.clone();
     effect(move || {
         let on = full.get();
         if untracked(|| last.get()) != on {
             last.set(on);
-            w.set_mode(if on { WindowMode::FullScreen } else { WindowMode::Normal });
+            if on && let Some(state) = untracked(|| w.state()).filter(|s| s.mode != WindowMode::FullScreen) {
+                windowed.set(state.mode);
+            }
+            w.set_mode(if on { WindowMode::FullScreen } else { windowed.get_untracked() });
         }
     });
     win.on_mode_change(move |mode, _| {
         let on = mode == WindowMode::FullScreen;
+        if !on {
+            windowed.set(mode);
+        }
         last.set(on);
         if full.get_untracked() != on {
             full.set(on);
