@@ -89,7 +89,7 @@ ${t.facts.map(([title, text]) => `    <div><h3>${title}</h3><p>${text}</p></div>
       <article id="mac"><h3>${icon('mac')}macOS</h3><p>${t.mac[0]}</p><p>${t.mac[1]}</p><pre><code>/usr/bin/xattr -dr com.apple.quarantine /Applications/Secousse.app</code></pre><a data-file="mac" href="${latest}">${t.downloadFor} macOS</a></article>
       <article id="windows"><h3>${icon('windows')}Windows</h3><p>${t.windows[0]}</p><p>${t.windows[1]}</p><a data-file="windows" href="${latest}">${t.downloadFor} Windows</a></article>
       <article id="android"><h3>${icon('android')}Android</h3><p>${t.droid[0]}</p><p>${t.droid[1]}</p><a data-file="android" href="${latest}">${t.downloadFor} Android</a></article>
-      <article id="linux"><h3>${icon('linux')}Linux</h3><p>${t.linux[0]}</p><p>${t.linux[1]} <code>sudo apt install ./&lt;${t.linux[2]}&gt;.deb</code></p><a data-file="linux" href="${latest}">${t.downloadFor} Linux</a></article>
+      <article id="linux"><h3>${icon('linux')}Linux</h3><p>${t.linux[0]}</p><p>${t.linux[1]}</p><pre><code>sudo apt install ./secousse_*.deb</code></pre><a data-file="linux" href="${latest}">${t.downloadFor} Linux</a></article>
     </div>
     <p class="older">${t.older[0]}<a href="${repo}/releases/tag/v0.4.5">${t.older[1]}</a>${t.older[2]}</p>
   </section>
