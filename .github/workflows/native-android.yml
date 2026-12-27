@@ -41,7 +41,7 @@ jobs:
           workspaces: native
       - uses: native-shell/setup-nsh@v1
         with:
-          version: 0.11.0
+          version: 0.11.1
       # NSH first builds the app for this machine, to list its components.
       - run: |
           sudo apt-get update

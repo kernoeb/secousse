@@ -11,7 +11,7 @@ members = [".", "core"]
 
 [dependencies]
 secousse-core = { path = "core" }
-nsh-core = "0.11.0"
+nsh-core = "0.11.1"
 base64 = "0.23.1"
 nsh-icon = "0.2.5"
 nsh-icon-lucide = "0.2.5"
@@ -25,7 +25,7 @@ ureq = { version = "3.5.2", features = ["json"] }
 urlencoding = "2.1.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.11.0", default-features = false, features = ["svg", "updater"] }
+nsh-platform-macos = { version = "0.11.1", default-features = false, features = ["svg", "updater"] }
 dispatch2 = "0.3.1"
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAudioProcessingSettings", "AVQueuedSampleBufferRendering", "AVSampleBufferAudioRenderer", "AVSampleBufferDisplayLayer", "AVSampleBufferRenderSynchronizer", "AVSampleBufferVideoRenderer", "objc2-core-media", "objc2-quartz-core"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
@@ -33,14 +33,14 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "objc2-core-audio-types"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.11.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
+nsh-platform-linux = { version = "0.11.1", default-features = false, features = ["net", "svg", "updater", "webp"] }
 gst = { package = "gstreamer", version = "0.25.4", features = ["v1_24"] }
 gst-app = { package = "gstreamer-app", version = "0.25.2", features = ["v1_24"] }
 # Linked in: many distributions do not ship it.
 gst-plugin-gtk4 = { version = "0.15.2", features = ["dmabuf", "waylandegl", "x11egl"] }
 
 [target.'cfg(windows)'.dependencies]
-nsh-platform-windows = { version = "0.11.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
+nsh-platform-windows = { version = "0.11.1", default-features = false, features = ["net", "svg", "updater", "webp"] }
 # The version of nsh-platform-windows: they share types.
 windows = { version = "0.62.2", features = [
     "Foundation_Collections", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Devices", "Media_MediaProperties", "Media_Playback", "Security_Cryptography", "Storage_Streams",
@@ -49,8 +49,8 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-nsh-platform-android = { version = "0.11.0", default-features = false }
-nsh-updater = "0.11.0"
+nsh-platform-android = { version = "0.11.1", default-features = false }
+nsh-updater = "0.11.1"
 image = { version = "0.25.10", default-features = false, features = ["gif", "png", "webp"] }
 ndk = { version = "0.9.0", default-features = false, features = ["api-level-26", "media"] }
 rustix = { version = "1.1.7", default-features = false, features = ["std", "time"] }
