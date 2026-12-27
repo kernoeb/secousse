@@ -42,6 +42,10 @@ jobs:
       - uses: native-shell/setup-nsh@v1
         with:
           version: 0.11.0
+      # NSH first builds the app for this machine, to list its components.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - name: Package
         env:
           KEYSTORE: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE || '' }}
