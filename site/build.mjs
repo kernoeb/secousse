@@ -75,7 +75,6 @@ ${t.facts.map(([title, text]) => `    <div><h3>${title}</h3><p>${text}</p></div>
       <div>
         <h2>${t.android[0]}</h2>
         <p>${t.android[1]}</p>
-        <p>${t.android[2]}</p>
       </div>
       <img class="phone" src="/phone-chat.webp" width="810" height="1800" loading="lazy" alt="${t.chatAlt}">
     </div>
