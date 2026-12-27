@@ -15,10 +15,10 @@ p{max-width:60ch;text-wrap:pretty}
 
 .hero{background:linear-gradient(135deg,var(--night) 0%,var(--violet) 48%,#6a3fc0 66%,var(--rose) 100%);padding-bottom:clamp(3rem,7vw,6rem)}
 .top{display:flex;justify-content:space-between;align-items:center;padding-block:1.75rem}
-.title{position:relative;padding-block:clamp(.5rem,2vw,1.5rem)}
+.title{position:relative;overflow-x:clip;padding-block:clamp(.5rem,2vw,1.5rem)}
 .title h1{font-size:clamp(3rem,10vw,7.5rem);font-weight:900;font-stretch:100%;letter-spacing:-.045em;line-height:.95;white-space:nowrap;position:relative}
 .title h1 span span{display:inline-block}
-.trace{display:block;width:100%;height:clamp(2.6rem,5vw,4.4rem);margin-top:clamp(.2rem,.8vw,.6rem)}
+.trace{display:block;width:100%;overflow:visible;height:clamp(2.6rem,5vw,4.4rem);margin-top:clamp(.2rem,.8vw,.6rem)}
 .trace path{fill:none;stroke:#ff9dbb;stroke-width:2.5;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .intro{display:flex;flex-wrap:wrap;gap:2rem 4rem;justify-content:space-between;align-items:flex-start;padding-block:1rem clamp(2.5rem,5vw,4rem)}
 .lead{font-size:clamp(1.25rem,2.1vw,1.6rem);line-height:1.4;max-width:30ch;flex:1 1 20rem}
@@ -74,8 +74,8 @@ footer p+p,footer nav{display:flex;flex-wrap:wrap;gap:.5rem 1.6rem;margin-top:1r
 
 /* One jolt as the page opens. */
 @media (prefers-reduced-motion:no-preference){
-  .trace{animation:draw 1.5s cubic-bezier(.3,.1,.2,1) both}
+  .trace{animation:draw 1.5s cubic-bezier(.3,.1,.2,1) backwards}
   .title h1 span span{animation:jolt .8s calc(.2s + var(--i)*45ms) ease-in-out backwards}
 }
-@keyframes draw{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+@keyframes draw{from{clip-path:inset(-20% 200vw -20% -100vw)}to{clip-path:inset(-20% -200vw -20% -100vw)}}
 @keyframes jolt{0%,100%{font-stretch:100%;transform:none}28%{font-stretch:114%;transform:translateY(-2.5%)}62%{font-stretch:95%;transform:translateY(1%)}}

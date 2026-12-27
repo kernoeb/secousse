@@ -71,7 +71,7 @@ ${languages.filter((l) => l !== lang).map((l) => `<meta property="og:locale:alte
   </div>
   <div class="title">
     <h1 class="wrap" aria-label="Secousse"><span aria-hidden="true">${word}</span></h1>
-    ${trace}
+    <div class="wrap">${trace}</div>
   </div>
   <div class="intro wrap">
     <p class="lead">${t.lead}</p>
