@@ -12,7 +12,7 @@ export const texts = {
     others: 'Other systems and how to install',
     windowAlt: 'Secousse on a Mac: the followed channels on the left, a stream in the middle, its chat on the right',
     livesAlt: 'Secousse on a phone: the list of live channels, with a video playing in the corner',
-    grid: ['Watch several streams at once', 'Up to four streams side by side, with the sound and chat of the one you select. You can also open more streams in new windows.'],
+    grid: ['Watch several streams at once', 'Up to four streams side by side, with the sound and chat of the one you select. You can also open more streams in separate windows.'],
     gridAlt: 'Four streams in a grid, with the chat of the selected one',
     facts: [
       ['About 1 second behind live', 'Video up to 1080p, with a quality that suits your connection.'],
@@ -46,7 +46,7 @@ export const texts = {
     others: 'Autres systèmes et installation',
     windowAlt: 'Secousse sur un Mac, avec les chaînes suivies à gauche, un live au centre et le chat à droite',
     livesAlt: 'Secousse sur un téléphone, avec la liste des lives et une vidéo dans le coin de l’écran',
-    grid: ['Plusieurs lives en même temps', 'Jusqu’à quatre lives côte à côte, avec le son et le chat du live sélectionné. Vous pouvez également ouvrir d’autres lives dans de nouvelles fenêtres.'],
+    grid: ['Plusieurs lives en même temps', 'Jusqu’à quatre lives côte à côte, avec le son et le chat du live sélectionné. Vous pouvez également ouvrir d’autres lives dans des fenêtres séparées.'],
     gridAlt: 'Quatre lives dans la grille, avec le chat du live sélectionné',
     facts: [
       ['Environ 1 seconde de décalage', 'Vidéo jusqu’en 1080p, avec une qualité adaptée à votre connexion.'],
@@ -80,7 +80,7 @@ export const texts = {
     others: 'Otros sistemas e instalación',
     windowAlt: 'Secousse en un Mac, con los canales seguidos a la izquierda, un directo en el centro y el chat a la derecha',
     livesAlt: 'Secousse en un teléfono, con la lista de directos y un vídeo en la esquina',
-    grid: ['Varios directos a la vez', 'Hasta cuatro directos uno al lado del otro, con el sonido y el chat del que selecciones. También puedes abrir más directos en ventanas nuevas.'],
+    grid: ['Varios directos a la vez', 'Hasta cuatro directos uno al lado del otro, con el sonido y el chat del que selecciones. También puedes abrir más directos en ventanas separadas.'],
     gridAlt: 'Cuatro directos en la cuadrícula, con el chat del seleccionado',
     facts: [
       ['Alrededor de 1 segundo de diferencia', 'Vídeo hasta 1080p, con una calidad adaptada a tu conexión.'],
