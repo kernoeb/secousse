@@ -97,6 +97,12 @@ pub struct Ctx {
     pub followed_loading: Signal<bool>,
     pub top: Signal<Vec<Channel>>,
     pub top_loading: Signal<bool>,
+    /// The list on screen was pulled down, and loads again.
+    pub pulled: Signal<bool>,
+    /// When the thumbnails were last asked for again, in Unix seconds.
+    thumbs_at: Signal<u64>,
+    /// The sharp thumbnails already loaded: a list drawn again shows them at once.
+    pub thumbs_sharp: Stored<HashSet<String>>,
     /// `get_user_info` of each channel on screen, by login.
     pub info: Signal<HashMap<String, Channel>>,
     /// Stream Together guests by channel id, for the lists.
@@ -138,6 +144,9 @@ impl Ctx {
             followed_loading: signal(false),
             top: signal(Vec::new()),
             top_loading: signal(false),
+            pulled: signal(false),
+            thumbs_at: signal(0),
+            thumbs_sharp: stored(HashSet::new()),
             info: signal(HashMap::new()),
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
@@ -224,16 +233,46 @@ impl Ctx {
     }
 
     pub fn set_tab(self, tab: Tab) {
+        self.pulled.set(false);
         self.prefs.update(|p| p.active_tab = tab);
         if tab == Tab::Browse && self.top.with_untracked(Vec::is_empty) {
             self.load_top(false);
         }
     }
 
+    /// A list pulled down on a phone. Without a user, the login is checked
+    /// again: the check at launch may have failed for lack of network.
+    #[cfg(target_os = "android")]
+    pub fn pull(self) {
+        self.pulled.set(true);
+        self.renew_thumbs(60);
+        match self.prefs.with_untracked(|p| p.active_tab) {
+            Tab::Browse => self.load_top(true),
+            Tab::Following if self.me.with_untracked(Option::is_some) => self.load_followed(true),
+            Tab::Following => self.resolve_login(),
+        }
+    }
+
+    /// Asks for the thumbnails again once they are `age` seconds old.
+    fn renew_thumbs(self, age: u64) {
+        let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+        if now.saturating_sub(self.thumbs_at.get_untracked()) >= age {
+            self.thumbs_at.set(now);
+            self.thumbs_sharp.with(HashSet::clear);
+        }
+    }
+
+    /// A thumbnail's address. Android keeps a picture in memory for as long as
+    /// its address stays the same, and Twitch's never changes.
+    pub fn thumb(self, url: &str) -> String {
+        if cfg!(target_os = "android") { format!("{url}?t={}", self.thumbs_at.get()) } else { url.to_owned() }
+    }
+
     pub fn load_top(self, refresh: bool) {
         if self.top_loading.get_untracked() {
             return;
         }
+        self.renew_thumbs(300);
         if !refresh {
             self.top_loading.set(true);
         }
@@ -250,14 +289,17 @@ impl Ctx {
                 Err(e) => log::warn!("top streams: {e}"),
             }
             loading.set(false);
+            self.pulled.set(false);
         });
     }
 
     pub fn load_followed(self, refresh: bool) {
         let Some(me) = self.me.get_untracked() else {
             self.followed.set(Vec::new());
+            self.pulled.set(false);
             return;
         };
+        self.renew_thumbs(300);
         if !refresh {
             self.followed_loading.set(true);
         }
@@ -270,17 +312,22 @@ impl Ctx {
                     load_collabs(collabs, &list);
                     followed.set(list);
                 }
-                // As `useAuth`: a failed load empties the list.
+                // As `useAuth`: a failed load empties the list. A failed refresh keeps it.
                 Ok(Err(e)) => {
                     log::warn!("followed channels: {e:#}");
-                    followed.set(Vec::new());
+                    if !refresh {
+                        followed.set(Vec::new());
+                    }
                 }
                 Err(e) => {
                     log::warn!("followed channels: {e}");
-                    followed.set(Vec::new());
+                    if !refresh {
+                        followed.set(Vec::new());
+                    }
                 }
             }
             loading.set(false);
+            self.pulled.set(false);
         });
     }
 

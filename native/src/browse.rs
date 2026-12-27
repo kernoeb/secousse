@@ -62,7 +62,10 @@ fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: Signal<bool>, title: 
         view().flex_row().flex_wrap().gap(px(GAP)).children(list.iter().map(move |s| card(ctx, s, card_w)).collect::<Vec<_>>())
     });
     // The chat's keyboard may still be closing: the first tap opens a stream.
-    scroll().keyboard_taps(KeyboardTaps::Handled).flex_1().bg(c(BASE)).child(
+    let list = scroll().keyboard_taps(KeyboardTaps::Handled).flex_1().bg(c(BASE));
+    #[cfg(target_os = "android")]
+    let list = list.refreshing(move || ctx.pulled.get()).on_refresh(move || ctx.pull());
+    list.child(
         view()
             .p(px(PADDING))
             .child(
@@ -109,19 +112,7 @@ fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
                 .h(thumb_h)
                 .bg(c(BASE))
                 .overflow_hidden()
-                // Always drawn at one size and scaled: a view that
-                // grows makes NSH decode the picture again, which flickered
-                // all the cards while the sidebar slid.
-                .child((!s.preview.is_empty()).then(|| {
-                    image(s.preview.clone())
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(0.0))
-                        .w(px(THUMB_W))
-                        .h(px(THUMB_W * 9.0 / 16.0))
-                        .transform_origin(nsh_core::TransformOrigin { x: px(0.0).into(), y: px(0.0).into(), z: Points(0.0) })
-                        .scale(move || card_w.get() / THUMB_W)
-                }))
+                .child((!s.preview.is_empty()).then(|| thumbnail(ctx, &s.preview, card_w)))
                 .child(
                     view()
                         .absolute()
@@ -186,6 +177,41 @@ fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
                 .opacity(move || if hovered.get() { 1.0_f32 } else { 0.0 })
                 .child(channel_actions(ctx, ch.login.clone(), Actions::Card))
         }))
+}
+
+/// Twitch makes the sharp size when it is asked for, in a second or two, and
+/// has the other ready. The sharp one waits for it: NSH loads six pictures at
+/// a time, and the slow ones would hold the rest.
+fn thumbnail(ctx: Ctx, preview: &str, card_w: Memo<f32>) -> View {
+    let (sharp, quick) = (preview.to_owned(), preview.replace("-960x540.", "-640x360."));
+    let first = untracked(|| ctx.thumb(&sharp));
+    let shown = signal(ctx.thumbs_sharp.with(|s| s.contains(&first)).then_some(first));
+    view()
+        .absolute()
+        .inset(px(0.0))
+        // Follows the address by itself: a list that comes back the same draws no card again.
+        .child(picture(move || ctx.thumb(&quick), card_w).on_load(move |_: &Size<DevicePixels>| shown.set(Some(untracked(|| ctx.thumb(&sharp))))))
+        .child(dynamic(move || {
+            shown.get().map(|url| {
+                let loaded = url.clone();
+                picture(move || url.clone(), card_w).on_load(move |_: &Size<DevicePixels>| {
+                    ctx.thumbs_sharp.with(|s| s.insert(loaded.clone()));
+                })
+            })
+        }))
+}
+
+/// Always drawn at one size and scaled: a view that grows makes NSH decode
+/// the picture again, which flickered all the cards while the sidebar slid.
+fn picture(url: impl Fn() -> String + 'static, card_w: Memo<f32>) -> nsh_core::element::Image {
+    image(url)
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .w(px(THUMB_W))
+        .h(px(THUMB_W * 9.0 / 16.0))
+        .transform_origin(nsh_core::TransformOrigin { x: px(0.0).into(), y: px(0.0).into(), z: Points(0.0) })
+        .scale(move || card_w.get() / THUMB_W)
 }
 
 fn retry(ctx: Ctx) -> Text {
