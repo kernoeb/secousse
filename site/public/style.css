@@ -43,12 +43,17 @@ main .android{margin-top:clamp(4rem,9vw,7.5rem);padding:0;background:var(--viole
 .systems article{display:flex;flex-direction:column;gap:.7rem;align-items:flex-start;min-width:0}
 .systems p+p{color:var(--lilac)}
 .systems a{font-weight:700;margin-top:.3rem}
-.systems .yours{order:-1}
+
+/* system.js names the visitor's system on <html> before the first paint. */
+.for{display:none}
+html:not([data-system]) .for-any,html[data-system=mac] .for-mac,html[data-system=windows] .for-windows,html[data-system=android] .for-android,html[data-system=linux] .for-linux{display:block}
+html[data-system=mac] #mac,html[data-system=windows] #windows,html[data-system=android] #android,html[data-system=linux] #linux{order:-1}
+
 pre{max-width:100%;overflow-x:auto;background:#120d38;border-radius:.4rem;padding:.8rem 1rem;font-size:.86rem}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em}
 .older{margin-top:3rem;color:var(--lilac)}
 footer{padding-block:5rem 3rem;font-size:1rem;color:var(--lilac)}
-footer p+p{display:flex;flex-wrap:wrap;gap:.5rem 1.6rem;margin-top:1rem}
+footer p+p,footer nav{display:flex;flex-wrap:wrap;gap:.5rem 1.6rem;margin-top:1rem}
 
 @media (max-width:760px){
   .facts,.systems,.android .wrap{grid-template-columns:1fr}
