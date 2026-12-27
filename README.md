@@ -9,8 +9,8 @@
 <p align="center">
   <a href="https://github.com/kernoeb/secousse/releases/latest"><img src="https://badgen.net/github/release/kernoeb/secousse" alt="Latest release"></a>
   <img src="docs/badges/platform.svg" alt="Platform: macOS, Windows, Linux and Android">
-  <img src="docs/badges/rust.svg" alt="Built with Rust">
-  <img src="docs/badges/nsh.svg" alt="Built with NSH">
+  <a href="https://rust-lang.org"><img src="docs/badges/rust.svg" alt="Built with Rust"></a>
+  <a href="https://nsh.dev"><img src="docs/badges/nsh.svg" alt="Built with NSH"></a>
   <a href="LICENSE"><img src="docs/badges/licence.svg" alt="MIT licence"></a>
 </p>
 
