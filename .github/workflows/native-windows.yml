@@ -4,7 +4,7 @@ name: Native app
 # Releases nothing.
 on:
   push:
-    branches: [feat/native-nsh]
+    branches: [main]
     paths: ["native/**", ".github/workflows/native-windows.yml"]
   workflow_dispatch:
 
@@ -220,12 +220,16 @@ jobs:
     defaults:
       run:
         shell: bash
+        working-directory: tauri
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: v0.4.5
+          path: tauri
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "./src-tauri -> target"
+          workspaces: "tauri/src-tauri -> target"
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3"
@@ -241,7 +245,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: tauri-app
-          path: out
+          path: tauri/out
           retention-days: 1
 
   # The Tauri app updates itself to the native one.
@@ -257,7 +261,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3"
-      - run: bun install --frozen-lockfile
       - uses: actions/download-artifact@v8
         with:
           name: tauri-app
@@ -274,7 +277,7 @@ jobs:
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Select-Object -Last 2 }
           & $nsis /V2 "/DSETUP=$PWD\site\Secousse-setup.exe" "/DOUT=$PWD\site\update.exe" native\tools\migrate.nsi
           & $nsis /V2 "/DSETUP=$env:SystemRoot\System32\where.exe" "/DOUT=$PWD\broken.exe" native\tools\migrate.nsi
-          bun run tauri signer sign -f tauri\test.key -p test site\update.exe | Out-Null
+          bunx @tauri-apps/cli@2.12.4 signer sign -f tauri\test.key -p test site\update.exe | Out-Null
           @{ version = '9.0.0'; platforms = @{ 'windows-x86_64-nsis' = @{ url = 'http://localhost:8123/update.exe'; signature = (Get-Content -Raw site\update.exe.sig).Trim() } } } |
             ConvertTo-Json -Depth 5 | Set-Content site\latest.json
           Get-ChildItem site | Select-Object Name, Length
@@ -346,7 +349,7 @@ jobs:
       # The last Tauri version: it installs its update after Cmd+Q too.
       - uses: actions/checkout@v7
         with:
-          ref: fix/mac-updates
+          ref: v0.4.5
           path: tauri
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

@@ -4,7 +4,7 @@
 # Needs `nsh` (run it from `native/`, with the release's version in `nsh.json`), `minisign`, `gh`, and:
 #   NATIVE_KEY: the file of the native app's signing key
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: the Tauri app's
-#   TAURI_PUBLIC_KEY: only for tests, instead of the one in `tauri.conf.json`
+#   TAURI_PUBLIC_KEY: only for tests, instead of the one in `tools/tauri.pub`
 set -euo pipefail
 files=$(cd "$1" && pwd) tag=$2 last=$3
 cd "$(dirname "$0")/.."
@@ -22,11 +22,11 @@ mv "$work/latest.json" "$files/native.json"
 mv "$work/latest.json.sig" "$files/latest.json.sig"
 
 # For the Tauri app, which has its own key.
-public=${TAURI_PUBLIC_KEY:-$(jq -r .plugins.updater.pubkey ../src-tauri/tauri.conf.json)}
+public=${TAURI_PUBLIC_KEY:-$(cat tools/tauri.pub)}
 base64 -d <<< "$public" > "$work/tauri.pub"
 # `set -e` does not reach into `$(sign …)`, hence each `|| return`.
 sign() { # the file; prints its signature
-  (cd .. && bun run tauri signer sign "$files/$1") > /dev/null || return
+  bunx @tauri-apps/cli@2.12.4 signer sign "$files/$1" > /dev/null || return
   base64 -d < "$files/$1.sig" > "$work/sig" || return
   minisign -Vq -p "$work/tauri.pub" -x "$work/sig" -m "$files/$1" >&2 || return
   cat "$files/$1.sig"

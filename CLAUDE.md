@@ -4,31 +4,41 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What is this
 
-Secousse is a desktop Twitch client built with Tauri 2 (Rust backend + React 19/TypeScript frontend, Vite + Tailwind v4). It streams live video via HLS, connects to IRC chat with emotes from 4 sources (Twitch, 7TV, BTTV, FFZ), supports OAuth login for followed channels and chat, and offers a multi-stream grid (up to 4 tiles) plus detachable pop-out windows.
+Secousse is a native desktop Twitch client for macOS, Windows and Linux, written in Rust with [NSH](https://nsh.dev). No web view.
 
-App identifier: `com.kernoeb.secousse`. Package manager: `bun`.
+- `native/core`: Twitch, chat, emotes and login, without any interface.
+- `native/src`: the interface and the player. Only `player/av.rs` (macOS), `player/wmf.rs` (Windows) and `player/gst.rs` (Linux) differ by system.
+- `native/README.md`: how to build, test, log and release. Read it first.
 
-The native rewrite without a web view is in `native/` (see `native/README.md`).
+App identifier: `com.kernoeb.secousse`, shared with the earlier Tauri app: changing it breaks the update from that app and the kept login.
 
-Notes on the Tauri app load when you work in its folders. Read them for Twitch behaviour when you work in `native/`:
-- `src/CLAUDE.md`: HLS playback and its loader, rewind, grid, emote cache, translations, dev tooling.
-- `src-tauri/CLAUDE.md`: IRC chat, replies, OAuth, windows, AppKit threading, logging.
+**The Tauri app was removed after 0.4.5.** Comments that name its files (`VideoPlayer.tsx`, `styles.css`) refer to the tag `v0.4.5`. Never delete that tag or its release: older Macs are sent there first.
 
 ## Credentials
 
-Credentials use Tauri's store plugin (`device_id`, `access_token` in `settings.bin`). That file is **plaintext JSON**, not encrypted — `cat` shows the token. Treat it as a secret on disk, and encrypt it before storing anything more sensitive than the current scoped OAuth token.
+The OAuth token lives in the Keychain, Windows' credential manager or the desktop's Secret Service. `settings.bin` is the Tauri app's plaintext file: the token is taken out of it at the first start. Never log the token or `device_id`.
 
 ## Twitch API limits
 
-**Two Twitch API sources** in `src-tauri/src/twitch.rs`:
-- GQL API (internal client ID, always unauthenticated) — stream info, top streams, search, playback tokens, badges, spade analytics, and the follow/unfollow mutations. The endpoint is `https://gql.twitch.tv/gql` with **no trailing slash**: `/gql/` returns a `text/plain` 404, which surfaces from reqwest as the misleading `error decoding response body` because `res.json()` reports serde failures with that same message.
-- Helix API (app client ID + OAuth token) — self info, followed channels, follow status, Twitch emotes.
+**Two Twitch APIs** in `native/core/src/twitch.rs`:
+- GQL (internal client ID, never authenticated): stream info, top streams, search, playback tokens, badges, watch reports. The endpoint is `https://gql.twitch.tv/gql` with **no trailing slash**: `/gql/` returns a `text/plain` 404, which reqwest reports as `error decoding response body`.
+- Helix (our client ID and the OAuth token): self info, followed channels, follow status, Twitch emotes.
 
-**GQL cannot be authenticated from this app.** Checked against the live API, every combination is rejected: our app client ID gives `400 The "Client-ID" header is invalid`, and our OAuth token gives `401 The "Authorization" token is invalid` with either client ID, on any operation — even a read-only `{currentUser{login}}`. GQL accepts only Twitch's own first-party client IDs together with tokens minted for them, which is why `gql_headers()` sends no `Authorization`. Two consequences worth knowing before you touch either area:
+**GQL cannot be authenticated from this app.** Our client ID gives `400 The "Client-ID" header is invalid`, our token gives `401 The "Authorization" token is invalid`, on any operation. GQL only takes Twitch's own client IDs with tokens made for them. So:
+- **Following and unfollowing cannot work.** The app shows the state, read through Helix.
+- **Video is capped at 1080p.** An anonymous playback token carries `maximum_resolution: FULL_HD`, reason `AUTHZ_NOT_LOGGED_IN`. 1440p is also HEVC and needs `supported_codecs` on the usher URL, which changes nothing while the token is anonymous.
 
-- **`follow_user` and `unfollow_user` cannot work.** Both post a GQL mutation with `Authorization: OAuth <token>`, which is the combination that returns 401. `check_follow_status` goes through Helix and does work, so the UI can read follow state but not change it.
-- **Video is capped at 1080p.** An anonymous playback token carries `maximum_resolution: FULL_HD` and says why: `maximum_resolution_reasons: {QUAD_HD: [AUTHZ_NOT_LOGGED_IN], ULTRA_HD: [AUTHZ_NOT_LOGGED_IN]}`. A logged-in twitch.tv session gets `ULTRA_HD`. 1440p needs a second thing too: `supported_codecs` including `h265` on the usher URL, because the 1440p rendition is HEVC (`hev1.1.2.L150.90`) and `get_usher_url` sends no `supported_codecs` at all. Adding that alone changes nothing while the token stays anonymous. The WebView itself is not the limit — `MediaSource.isTypeSupported` returns true for `hev1`/`hvc1` and false for AV1.
+## Twitch behaviour
 
-## Release workflow
+- **Prefetch segments:** `#EXT-X-TWITCH-PREFETCH:URL` announces segments still being encoded, sent as they are made. This is not standard LL-HLS. The same segment comes back later as a real `#EXTINF` with another URL and the same sequence number.
+- **Formats:** segments are MPEG-TS or fMP4, depending on the channel.
+- **Pre-roll ads:** requests without a known `device_id` get one, so it is kept on disk.
+- **Rewind:** `stream.archiveVideo { id }` is the VOD recorded during the live. Subscriber-only VODs are refused.
+- **Your own messages never come back on IRC.** Twitch answers with a `USERSTATE`, or a `NOTICE` when it refuses the message. The app pairs it with what was sent (`pending_echo`).
+- **An anonymous connection (`justinfan`) reads but cannot send:** Twitch drops its messages without a word, so the chat reconnects after a login.
+- **Replies** start with `@parentlogin `, which is removed; the emote positions shift by as many code points.
+- **Dispatch on the IRC command word,** never on `line.contains`: a message can quote `CLEARCHAT`.
 
-GitHub Actions (`.github/workflows/release.yml`) uses `tauri-action`. The pipeline runs a serial `create-release` job that emits a `releaseId` consumed by the per-OS build matrix — this avoids the parallel-job race that otherwise creates duplicate draft releases. Don't refactor the matrix to create the release inline.
+## Releases
+
+A `native-v1.2.3` tag builds a **draft** release. Publishing it updates everyone, so never publish without being asked. Each release must carry the update files listed in `native/README.md`: without them, updates stop.
