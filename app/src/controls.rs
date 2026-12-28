@@ -662,7 +662,10 @@ pub fn follow_window_fullscreen(full: Signal<bool>) {
             if on && let Some(state) = untracked(|| w.state()).filter(|s| s.mode != WindowMode::FullScreen) {
                 windowed.set(state.mode);
             }
-            w.set_mode(if on { WindowMode::FullScreen } else { windowed.get_untracked() });
+            // macOS gives back the maximized window itself: asked for it, NSH
+            // unzooms then zooms it again, and the window jumps.
+            let back = if cfg!(target_os = "macos") { WindowMode::Normal } else { windowed.get_untracked() };
+            w.set_mode(if on { WindowMode::FullScreen } else { back });
         }
     });
     win.on_mode_change(move |mode, _| {
