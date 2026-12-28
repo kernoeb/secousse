@@ -24,7 +24,6 @@
   "collab.with": "with",
   "collab.liveWith": "Live with {names}",
   "collab.watch": "Watch {name} • Shift+click to add to grid",
-  "browse.liveChannels": "Live channels",
   "browse.topLive": "Top Live Streams",
   "browse.loading": "Loading streams...",
   "browse.empty": "No streams found.",

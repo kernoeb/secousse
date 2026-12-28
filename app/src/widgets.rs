@@ -26,6 +26,11 @@ pub fn avatar(url: impl Into<String>, size: f32) -> View {
     if url.is_empty() { v } else { v.child(image(url).w_full().h_full()) }
 }
 
+/// A grey shape where something loads. Its parent pulses, so all beat as one.
+pub fn bone(height: f32) -> View {
+    view().h(px(height)).rounded(px(4.0)).bg(c(ELEVATED))
+}
+
 pub fn live_dot(size: f32) -> View {
     view().size(px(size)).flex_none().rounded(px(size / 2.0)).bg(c(LIVE))
 }

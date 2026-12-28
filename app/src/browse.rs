@@ -6,7 +6,7 @@ use secousse_core::model::Channel;
 use crate::state::Ctx;
 use crate::i18n::{t, viewers};
 use crate::style::{BASE, ELEVATED, FG, LIVE, MUTED, SURFACE, SURFACE_ALT, TWITCH, WHITE, c, ca, label, tl};
-use crate::widgets::{Actions, avatar, channel_actions, play_hint, play_or_add, tip_fn};
+use crate::widgets::{Actions, avatar, bone, channel_actions, play_hint, play_or_add, tip_fn};
 
 /// Cards get narrower down to this, then a column goes: 4 columns at the
 /// default window size, as the Tauri app's breakpoints give.
@@ -17,22 +17,23 @@ const MAX_COLUMNS: f32 = 4.0;
 /// The width thumbnails are drawn at, before they are scaled to their card.
 /// Twitch sends them at 960 pixels, for screens with two or more per point.
 const THUMB_W: f32 = 440.0;
+const SKELETON_CARDS: usize = if cfg!(target_os = "android") { 4 } else { 12 };
 
 pub fn browse(ctx: Ctx) -> Scroll {
     let empty = move || {
         view().flex_row().items_center().gap(px(4.0)).child(tl("browse.empty", 14.0, MUTED)).child(retry(ctx))
     };
-    page(ctx, ctx.top, ctx.top_loading, move || if ctx.me.with(Option::is_some) { "browse.liveChannels" } else { "browse.topLive" }, empty)
+    page(ctx, ctx.top, move || ctx.top_loading.get(), "browse.topLive", empty)
 }
 
 /// The followed channels that are live, as cards.
 #[cfg(target_os = "android")]
 pub fn following(ctx: Ctx) -> Scroll {
     let empty = move || view().child(dynamic(move || tl(if ctx.me.with(Option::is_some) { "sidebar.noLiveFollowed" } else { "sidebar.loginForFollowed" }, 14.0, MUTED)));
-    page(ctx, ctx.followed, ctx.followed_loading, || "nav.following", empty)
+    page(ctx, ctx.followed, move || ctx.followed_pending(), "nav.following", empty)
 }
 
-fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: Signal<bool>, title: impl Fn() -> &'static str + 'static, empty: impl Fn() -> View + 'static) -> Scroll {
+fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: impl Fn() -> bool + 'static, title: &'static str, empty: impl Fn() -> View + 'static) -> Scroll {
     // The width the cards are laid out for: it waits for the end of a
     // sidebar slide, as laying them out 60 times a second made the
     // thumbnails flicker. Meanwhile the grid is scaled to fit.
@@ -51,9 +52,10 @@ fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: Signal<bool>, title: 
         let cols = ((w + GAP) / (MIN_CARD_W + GAP)).floor().clamp(1.0, MAX_COLUMNS);
         ((w - GAP * (cols - 1.0)) / cols).floor().max(MIN_CARD_W)
     });
+    let loading = computed(loading);
     let body = dynamic(move || {
         if loading.get() {
-            return view().h(px(256.0)).items_center().justify_center().child(tl("browse.loading", 14.0, MUTED));
+            return skeleton(card_w);
         }
         let list = channels.get();
         if list.is_empty() {
@@ -69,7 +71,7 @@ fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: Signal<bool>, title: 
         view()
             .p(px(PADDING))
             .child(
-                text(move || t(title()))
+                text(move || t(title))
                     .text_size(px(24.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(c(FG))
@@ -92,6 +94,39 @@ fn page(ctx: Ctx, channels: Signal<Vec<Channel>>, loading: Signal<bool>, title: 
                     ),
             ),
     )
+}
+
+/// The cards' shapes while they load.
+fn skeleton(card_w: Memo<f32>) -> View {
+    let w = move || px(card_w.get());
+    let cards = (0..SKELETON_CARDS).map(move |_| {
+        view()
+            .w(w)
+            .rounded(px(8.0))
+            .overflow_hidden()
+            .bg(c(SURFACE))
+            .child(view().w(w).h(move || px(card_w.get() * 9.0 / 16.0)).bg(c(ELEVATED)))
+            .child(
+                view().p(px(12.0)).flex_row().gap(px(12.0)).child(avatar("", 40.0)).child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(8.0))
+                        .child(bone(14.0).w_full())
+                        .child(bone(12.0).w(px(96.0)))
+                        .child(bone(10.0).w(px(64.0))),
+                ),
+            )
+    });
+    view()
+        .test_id("browse-skeleton")
+        .flex_row()
+        .flex_wrap()
+        .gap(px(GAP))
+        .accessible(true)
+        .label(move || t("browse.loading"))
+        .animate_pulse()
+        .children(cards.collect::<Vec<_>>())
 }
 
 fn card(ctx: Ctx, ch: &Channel, card_w: Memo<f32>) -> View {
