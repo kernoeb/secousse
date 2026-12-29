@@ -33,6 +33,9 @@ const FIRST_RECONNECT: Duration = Duration::from_secs(2);
 const RETRY_DELAY: Duration = Duration::from_secs(10);
 /// Back within this many points of the bottom, the chat follows again.
 const SCROLL_NOISE: f32 = 16.0;
+/// Further than any chat is tall: the list stops at its very end, past the
+/// padding under the last line.
+const PAST_END: Points = Points(1_000_000.0);
 /// Tailwind's `h-6`.
 pub const EMOTE_HEIGHT: f32 = 24.0;
 const WIDTH: f32 = 340.0;
@@ -45,6 +48,8 @@ const LINK_HOVER: u32 = 0xbf_94_ff;
 const LINE_HEIGHT: f32 = 16.25;
 /// The most a pinned message takes, 8 lines: the rest scrolls.
 const PIN_HEIGHT: f32 = 130.0;
+/// The lines a folded pinned message shows.
+const PIN_LINES: u32 = 2;
 /// The subscriber id of the main window.
 pub const MAIN: &str = "main";
 
@@ -1004,8 +1009,9 @@ impl Panel {
             self.snapshot.set(None);
         });
         self.user_scroll.replace(false);
-        let list = self.list;
-        set_timeout(Duration::from_millis(16), move || list.scroll_to_index(0, percentage(1.0), Points(0.0), false));
+        // At once, not in a timer: the button's own would go with the button.
+        // The list places it once the new lines are laid out.
+        self.list.scroll_to_index(0, percentage(1.0), PAST_END, false);
     }
 
     fn on_scroll(self, e: &ScrollEvent) {
@@ -1251,24 +1257,43 @@ fn pinned(p: Panel) -> View {
     let channel_id = computed(move || p.channel_id());
     // Out of the banner, which is made again when the emotes load.
     let opened = signal(String::new());
+    let long = signal(false);
     // It gives way before the field does, in a short window.
-    view().flex_shrink(1.0).min_h(px(0.0)).child(dynamic(move || pin.get().map(|pin| pin_banner(p, pin, &channel_id.get(), opened))))
+    view().flex_shrink(1.0).min_h(px(0.0)).child(dynamic(move || pin.get().map(|pin| pin_banner(p, pin, &channel_id.get(), opened, long))))
 }
 
-/// Two lines of it: a press on its title shows the rest. Its text is left to
-/// selections and links. `opened`: the id of the pin shown in full.
-fn pin_banner(p: Panel, pin: Pin, channel_id: &str, opened: Signal<String>) -> View {
+/// Two lines of it: a press on its title shows the rest, if there is more. Its
+/// text is left to selections and links. `opened`: the id of the pin shown in full.
+/// `long`: whether two lines cut it.
+fn pin_banner(p: Panel, pin: Pin, channel_id: &str, opened: Signal<String>, long: Signal<bool>) -> View {
     let id = pin.id;
     let whole = {
         let id = id.clone();
         computed(move || opened.with(|o| *o == id))
     };
+    // `grey`: without its links and colours.
+    let message = |grey: bool| {
+        let words = with_emotes(text("").font_weight(FontWeight::NORMAL), p, channel_id, &pin.text, &[], grey, None);
+        text(format!("{}: ", pin.sender)).font_weight(FontWeight::BOLD).child(words).text_size(px(12.0)).line_height(px(LINE_HEIGHT))
+    };
+    // The cut text cannot tell that it is, so an unseen copy as wide is laid
+    // out in full.
+    let copy = view().relative().h(px(0.0)).flex_none().overflow_hidden().pointer_events(PointerEvents::None).accessibility_elements_hidden(true).child(
+        view().absolute().top(px(0.0)).left(px(0.0)).right(px(0.0)).invisible().child(message(true).on_text_layout(move |g| {
+            let more = g.lines().len() > PIN_LINES as usize;
+            if long.get_untracked() != more {
+                long.set(more);
+            }
+        })),
+    );
     let toggle = {
         let id = id.clone();
-        move || opened.set(if whole.get_untracked() { String::new() } else { id.clone() })
+        move || {
+            if long.get_untracked() {
+                opened.set(if whole.get_untracked() { String::new() } else { id.clone() });
+            }
+        }
     };
-    let body = text(format!("{}: ", pin.sender)).font_weight(FontWeight::BOLD);
-    let words = with_emotes(text("").font_weight(FontWeight::NORMAL), p, channel_id, &pin.text, &[], false, None);
     view()
         .flex_row()
         .flex_shrink(1.0)
@@ -1293,30 +1318,27 @@ fn pin_banner(p: Panel, pin: Pin, channel_id: &str, opened: Signal<String>) -> V
                         .items_center()
                         .gap(px(4.0))
                         .group_named("pin")
-                        .cursor(Cursor::Pointer)
+                        .cursor(move || if long.get() { Cursor::Pointer } else { Cursor::Default })
                         .test_id("chat-pin-title")
                         .on_press(toggle)
                         .child(
                             text(tf("chat.pinnedBy", &[("name", &pin.by)]))
                                 .text_size(px(11.0))
                                 .text_color(c(MUTED))
-                                .group_hover_named("pin", |s| s.text_color(c(FG)))
+                                .style_when(move || long.get(), |s| s.group_hover_named("pin", |s| s.text_color(c(FG))))
                                 .flex_shrink(1.0)
                                 .truncate(),
                         )
-                        .child(dynamic(move || lucide(if whole.get() { Lucide::ChevronUp } else { Lucide::ChevronDown }, 12.0, MUTED))),
+                        .child(dynamic(move || long.get().then(|| lucide(if whole.get() { Lucide::ChevronUp } else { Lucide::ChevronDown }, 12.0, MUTED)))),
                 )
                 .child(
                     scroll().flex_shrink(1.0).min_h(px(0.0)).max_h(px(PIN_HEIGHT)).child(
                         view().select_text().child(
-                            body.child(words)
-                                .text_size(px(12.0))
-                                .line_height(px(LINE_HEIGHT))
-                                .text_color(c(FG))
-                                .number_of_lines(move || if whole.get() { 0_u32 } else { 2 }),
+                            message(false).text_color(c(FG)).number_of_lines(move || if whole.get() { 0_u32 } else { PIN_LINES }),
                         ),
                     ),
-                ),
+                )
+                .child(copy),
         )
         .child(
             view()
