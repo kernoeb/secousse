@@ -441,7 +441,7 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
                 .pb(move || px(keyboard_height().0.max(safe_area().bottom.0)))
                 .bg(c(SURFACE))
                 .child(dynamic(move || info(ctx, &login)))
-                .child(chat::fill(ctx, hub, source)),
+                .child(chat::fill(ctx, hub, source, over)),
         )
         // The same player in every place: a move must not start it again.
         .child(

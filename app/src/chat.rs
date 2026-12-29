@@ -19,6 +19,7 @@ use secousse_core::{ChatClear, ChatEvent, ChatMessage, EmoteRange, ReplyParent};
 use crate::i18n::{t, tf};
 use crate::state::Ctx;
 use crate::style::{BASE, BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, ca, tl};
+use crate::threads::{self, Thread, Threads};
 use crate::widgets::{lucide, tip_fn};
 
 /// As the Tauri app: older lines are dropped.
@@ -117,12 +118,18 @@ impl Line {
         }
     }
 
+    /// The message that began the thread this line is a reply in.
+    pub fn thread_root(&self) -> Option<&str> {
+        self.reply.as_ref().map(|r| r.thread_id.as_deref().unwrap_or(&r.msg_id))
+    }
+
     fn reply_parent(&self) -> ReplyParent {
         ReplyParent {
             msg_id: self.id.clone(),
             user_login: if self.login.is_empty() { self.name.to_lowercase() } else { self.login.clone() },
             display_name: self.name.clone(),
             body: self.message.clone(),
+            thread_id: self.thread_root().map(str::to_owned),
         }
     }
 }
@@ -196,6 +203,8 @@ pub struct Hub {
     /// Newest first: row 0 of the inverted list is at the bottom.
     pub lines: Signal<HashMap<String, VecDeque<Rc<Line>>>>,
     pub connected: Signal<HashMap<String, bool>>,
+    /// Each channel's conversations, as far as its chat was open.
+    threads: Signal<HashMap<String, Threads>>,
     seen: Stored<HashMap<String, Seen>>,
     /// The channels a view shows, with the subscribers that show them: only
     /// they reconnect.
@@ -230,6 +239,7 @@ impl Hub {
         let hub = Hub {
             lines: signal(HashMap::new()),
             connected: signal(HashMap::new()),
+            threads: signal(HashMap::new()),
             seen: stored(HashMap::new()),
             wanted: stored(HashMap::new()),
             joined: stored(HashMap::new()),
@@ -358,6 +368,11 @@ impl Hub {
                         self.connected.update(|m| {
                             m.insert(ch.clone(), false);
                         });
+                        self.threads.update(|t| {
+                            if let Some(t) = t.get_mut(&ch) {
+                                t.disconnected();
+                            }
+                        });
                         let hub = self;
                         set_timeout(FIRST_RECONNECT, move || hub.connect(ch));
                     }
@@ -368,6 +383,13 @@ impl Hub {
 
     fn push(self, channel: &str, line: Line) {
         let line = Rc::new(line);
+        if line.reply.is_some() {
+            self.lines.with_untracked(|all| {
+                let none = VecDeque::new();
+                let recent = all.get(channel).unwrap_or(&none);
+                self.threads.update(|t| t.entry(channel.to_owned()).or_default().record(&line, recent));
+            });
+        }
         self.lines.update(|all| {
             let v = all.entry(channel.to_owned()).or_default();
             v.push_front(line);
@@ -379,6 +401,13 @@ impl Hub {
     /// value.
     fn clear(self, cl: &ChatClear) {
         let kind = Deletion::of(cl);
+        if self.threads.with_untracked(|t| t.get(&cl.channel).is_some_and(|t| t.hit_by(cl, kind))) {
+            self.threads.update(|t| {
+                if let Some(t) = t.get_mut(&cl.channel) {
+                    t.clear(cl, kind);
+                }
+            });
+        }
         let hit = self.lines.with_untracked(|all| all.get(&cl.channel).is_some_and(|v| v.iter().any(|l| l.hit_by(cl, kind))));
         if !hit {
             return;
@@ -407,6 +436,9 @@ impl Hub {
         if fresh {
             self.lines.update(|all| {
                 all.remove(channel);
+            });
+            self.threads.update(|t| {
+                t.remove(channel);
             });
             self.seen.with(|s| s.remove(channel));
             // Its last connection ended with its last view.
@@ -810,6 +842,8 @@ struct Panel {
     /// is the user's, not a new row's.
     user_scroll: Stored<bool>,
     reply_to: Signal<Option<ReplyParent>>,
+    /// The reply whose thread is open.
+    thread: Signal<Option<Rc<Line>>>,
     draft: Signal<String>,
     list: ElementRef,
     field: ElementRef,
@@ -920,8 +954,8 @@ impl Panel {
         }
     }
 
-    fn start_reply(self, l: &Line) {
-        self.reply_to.set(Some(l.reply_parent()));
+    fn start_reply(self, to: ReplyParent) {
+        self.reply_to.set(Some(to));
         self.field.focus();
     }
 
@@ -955,6 +989,7 @@ fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: 
         snapshot: signal(None),
         user_scroll: stored(false),
         reply_to: signal(None),
+        thread: signal(None),
         draft: signal(String::new()),
         list: element_ref(),
         field: element_ref(),
@@ -989,8 +1024,9 @@ fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: 
                 if let Some(old) = old {
                     hub.close(&old.channel, &sub);
                 }
-                // A reply or a frozen list belongs to the channel it was made in.
+                // A reply, a thread or a frozen list belongs to the channel it was made in.
                 batch(|| {
+                    p.thread.set(None);
                     p.reply_to.set(None);
                     p.snapshot.set(None);
                     p.following.set(true);
@@ -1013,15 +1049,22 @@ fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: 
 
 /// The chat in all the room it is given, as on a phone.
 #[cfg(target_os = "android")]
-pub fn fill(ctx: Ctx, hub: Hub, source: Source) -> View {
+pub fn fill(ctx: Ctx, hub: Hub, source: Source, hidden: Memo<bool>) -> View {
     let p = follow_source(ctx, hub, source.channel, source.subscriber);
-    // Back drops the answer first.
+    // Back drops the answer first, then closes the thread.
     on_back_press(move || {
-        let answering = !ctx.mini.get_untracked() && p.reply_to.with_untracked(Option::is_some);
-        if answering {
-            p.reply_to.set(None);
+        if ctx.mini.get_untracked() || hidden.get_untracked() {
+            return false;
         }
-        answering
+        if p.reply_to.with_untracked(Option::is_some) {
+            p.reply_to.set(None);
+            return true;
+        }
+        let reading = p.thread.with_untracked(Option::is_some);
+        if reading {
+            p.thread.set(None);
+        }
+        reading
     });
     view()
         .flex_1()
@@ -1140,6 +1183,7 @@ fn feed(p: Panel) -> View {
         .relative()
         .child(messages(p))
         .child(dynamic(move || (!p.following.get()).then(|| scroll_button(p))))
+        .child(dynamic(move || p.thread.get().map(|l| thread_panel(p, l))))
 }
 
 fn messages(p: Panel) -> AnyElement {
@@ -1215,12 +1259,8 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
     // A finger has no hover for the button: a long press answers, in place of
     // the one that selects the text.
     if cfg!(target_os = "android") && answers {
-        let (target, id) = (Line::clone(l), l.id.clone());
-        v = v
-            .on_long_press(move |_: &PressEvent| {
-                haptic(Haptic::Impact(HapticImpact::Medium));
-                p.start_reply(&target);
-            })
+        let id = l.id.clone();
+        v = reply_on_hold(v, p, l.reply_parent())
             .style_when(move || p.reply_to.with(|r| r.as_ref().is_some_and(|r| r.msg_id == id)), |s| s.bg(c(HOVER)));
     } else {
         v = v.select_text();
@@ -1239,18 +1279,33 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
         v = v.opacity(0.5).tooltip(tip_fn(move || t(kind.key())));
     }
     if let Some(r) = &l.reply {
+        let of = l.clone();
+        let mut line = view();
+        // It takes the touch, so the row's own long press never comes here.
+        if cfg!(target_os = "android") && answers {
+            line = reply_on_hold(line, p, l.reply_parent());
+        }
         v = v.child(
-            view()
+            line.group_named("thread")
+                // A button in a row whose text can be selected: a hand over it,
+                // not the text's cursor.
+                .select_none()
+                .cursor(Cursor::Pointer)
+                .tooltip(tip_fn(|| t("chat.openThread")))
+                .test_id("chat-reply-context")
+                .on_press(move || p.thread.set(Some(of.clone())))
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
                 .mb(px(2.0))
                 .min_w(px(0.0))
-                .child(lucide(Lucide::Reply, 12.0, MUTED).flex_none())
+                .child(lucide(Lucide::Reply, 12.0, MUTED).flex_none().group_hover_named("thread", |s| s.text_color(c(FG))))
                 .child(
                     text(format!("{} {}", tf("chat.replyContext", &[("name", &r.display_name)]), r.body))
                         .text_size(px(11.0))
                         .text_color(c(MUTED))
+                        .cursor(Cursor::Pointer)
+                        .group_hover_named("thread", |s| s.text_color(c(FG)).underline())
                         .flex_1()
                         .min_w(px(0.0))
                         .truncate(),
@@ -1259,7 +1314,7 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
     }
     v = v.child(message_text(p, l, &channel_id));
     if answers && !cfg!(target_os = "android") {
-        v = v.child(reply_button(p, Line::clone(l)));
+        v = v.child(reply_button(p, l.reply_parent()));
     }
     v.into_element()
 }
@@ -1269,9 +1324,11 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
     let mut line = text("")
         .text_size(px(13.0))
         .line_height(px(LINE_HEIGHT))
-        .text_color(c(FG))
-        .child(text(l.time.clone()).text_size(px(11.0)).text_color(c(MUTED)))
-        .child(space(8.0));
+        .text_color(c(FG));
+    // A message known only from a reply to it has no time.
+    if !l.time.is_empty() {
+        line = line.child(text(l.time.clone()).text_size(px(11.0)).text_color(c(MUTED))).child(space(8.0));
+    }
     let badges: Vec<String> = l.badges.iter().filter_map(|(set, version)| p.hub.badge(channel_id, set, version)).collect();
     for (i, url) in badges.into_iter().enumerate() {
         if i > 0 {
@@ -1348,8 +1405,16 @@ fn emote_width(w: i32, h: i32) -> f32 {
     (EMOTE_HEIGHT * w as f32 / h as f32).clamp(1.0, EMOTE_HEIGHT * 4.0)
 }
 
+/// A long press on `v` answers `to`.
+fn reply_on_hold(v: View, p: Panel, to: ReplyParent) -> View {
+    v.on_long_press(move |_: &PressEvent| {
+        haptic(Haptic::Impact(HapticImpact::Medium));
+        p.start_reply(to.clone());
+    })
+}
+
 /// Shows while the pointer is over its row.
-fn reply_button(p: Panel, target: Line) -> View {
+fn reply_button(p: Panel, target: ReplyParent) -> View {
     view()
         .absolute()
         .right(px(0.0))
@@ -1363,8 +1428,112 @@ fn reply_button(p: Panel, target: Line) -> View {
         .cursor(Cursor::Pointer)
         .tooltip(tip_fn(|| t("chat.reply")))
         .test_id("chat-reply")
-        .on_press(move || p.start_reply(&target))
+        .on_press(move || p.start_reply(target.clone()))
         .child(lucide(Lucide::Reply, 14.0, MUTED).group_hover_named("reply", |s| s.text_color(c(WHITE))))
+}
+
+/// The conversation around a reply, over the bottom of the chat: it follows
+/// new answers and stays open while one writes. Its button or Escape closes it.
+fn thread_panel(p: Panel, opened: Rc<Line>) -> View {
+    on_key("escape", move |_: &str| p.thread.set(None));
+    let title = view()
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .pl(px(12.0))
+        .pr(px(8.0))
+        .py(px(6.0))
+        .border_b_1()
+        .border_color(c(BORDER))
+        .child(lucide(Lucide::Reply, 14.0, MUTED).flex_none())
+        .child(tl("chat.thread", 12.0, FG).font_weight(FontWeight::BOLD).flex_1().min_w(px(0.0)))
+        .child(
+            view()
+                .p(px(4.0))
+                .rounded(px(4.0))
+                .group_named("close-thread")
+                .hover(|s| s.bg(c(HOVER)))
+                .cursor(Cursor::Pointer)
+                .tooltip(tip_fn(|| t("chat.closeThread")))
+                .test_id("chat-thread-close")
+                .on_press(move || p.thread.set(None))
+                .child(lucide(Lucide::X, 14.0, MUTED).group_hover_named("close-thread", |s| s.text_color(c(WHITE)))),
+        );
+    let id = opened.id.clone();
+    // Made once: a new one each time would redraw the panel.
+    let alone = Thread::of(&opened).map(Rc::new);
+    // A memo: other conversations of the channel must not redraw this one. The
+    // thread it holds is also what keeps the hub from dropping it.
+    let thread = computed(move || {
+        let (ch, root) = (p.channel()?, opened.thread_root()?);
+        let kept = p.hub.threads.with(|all| all.get(&ch).and_then(|all| all.get(root).cloned()));
+        kept.or_else(|| alone.clone()).map(threads::Same)
+    });
+    // Only the lines are built anew on an answer, so the scroll stays put.
+    let lines = dynamic(move || {
+        let threads::Same(thread) = thread.get()?;
+        let missing = !thread.has_start();
+        Some(
+            view()
+                .px(px(12.0))
+                .py(px(8.0))
+                .gap(px(6.0))
+                .child(missing.then(|| tl("chat.threadStart", 11.0, MUTED).italic()))
+                .children(thread.lines.iter().map(|l| thread_row(p, &thread.root, l, l.id == id)).collect::<Vec<_>>()),
+        )
+    });
+    view()
+        .absolute()
+        .left(px(8.0))
+        .right(px(8.0))
+        .top(px(8.0))
+        .bottom(px(8.0))
+        .justify_end()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(
+            view()
+                .test_id("chat-thread")
+                .max_h(px(360.0))
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(c(BORDER))
+                .bg(c(ELEVATED))
+                .shadow_lg()
+                .overflow_hidden()
+                .child(title)
+                .child(scroll().flex_shrink(1.0).min_h(px(0.0)).child(lines)),
+        )
+}
+
+/// A message of a thread, in full. `opened`: the one the thread was opened from.
+fn thread_row(p: Panel, root: &str, l: &Rc<Line>, opened: bool) -> View {
+    let mut v = view().group().relative().px(px(6.0)).py(px(2.0)).rounded(px(4.0));
+    // A quoted message does not know its own thread.
+    let to = (p.logged_in() && l.can_reply()).then(|| ReplyParent { thread_id: Some(root.to_owned()), ..l.reply_parent() });
+    // As in the chat: a finger has no hover for the button.
+    let phone = cfg!(target_os = "android");
+    v = match &to {
+        Some(to) if phone => reply_on_hold(v, p, to.clone()),
+        _ => v.select_text(),
+    };
+    if opened {
+        v = v.bg(ca(TWITCH, 0.15));
+    }
+    if let Some(kind) = l.deleted {
+        v = v.opacity(0.5).tooltip(tip_fn(move || t(kind.key())));
+    }
+    // An answer to the first message needs no name: the others say whom.
+    if let Some(r) = l.reply.as_ref().filter(|r| r.msg_id != root) {
+        v = v.child(text(tf("chat.replyingTo", &[("name", &r.display_name)])).text_size(px(11.0)).text_color(c(MUTED)).truncate());
+    }
+    v = v.child(message_text(p, l, &p.channel_id()));
+    if let Some(to) = to.filter(|_| !phone) {
+        v = v.child(reply_button(p, to));
+    }
+    v
 }
 
 /// Room between the parts of a line, as the Tauri app's margins.
@@ -1591,7 +1760,7 @@ mod tests {
     }
 
     fn bob() -> ReplyParent {
-        ReplyParent { msg_id: "p".into(), user_login: "bob".into(), display_name: "Bob".into(), body: "hello".into() }
+        ReplyParent { msg_id: "p".into(), user_login: "bob".into(), display_name: "Bob".into(), body: "hello".into(), thread_id: None }
     }
 
     #[test]
