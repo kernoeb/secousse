@@ -39,6 +39,8 @@
   "info.follow": "Follow",
   "info.following": "Following",
   "info.uptime": "Stream uptime",
+  "chat.pinnedBy": "Pinned by {name}",
+  "chat.closePin": "Hide",
   "chat.title": "Stream Chat",
   "chat.send": "Chat",
   "chat.open": "Open chat",

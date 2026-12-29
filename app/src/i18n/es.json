@@ -39,6 +39,8 @@
   "info.follow": "Seguir",
   "info.following": "Siguiendo",
   "info.uptime": "Tiempo en directo",
+  "chat.pinnedBy": "Fijado por {name}",
+  "chat.closePin": "Ocultar",
   "chat.title": "Chat del directo",
   "chat.send": "Enviar",
   "chat.open": "Abrir chat",

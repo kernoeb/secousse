@@ -39,6 +39,8 @@
   "info.follow": "Suivre",
   "info.following": "Suivi",
   "info.uptime": "Durée du live",
+  "chat.pinnedBy": "Épinglé par {name}",
+  "chat.closePin": "Masquer",
   "chat.title": "Chat du live",
   "chat.send": "Envoyer",
   "chat.open": "Ouvrir le chat",

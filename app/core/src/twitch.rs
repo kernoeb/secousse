@@ -183,6 +183,20 @@ impl TwitchClient {
                             displayName
                         }
                     }
+                    channel {
+                        pinnedChatMessages(first: 1) {
+                            edges {
+                                node {
+                                    id
+                                    pinnedBy { displayName }
+                                    pinnedMessage {
+                                        content { text }
+                                        sender { displayName }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     COLLAB_FIELDS
                 }
             }
