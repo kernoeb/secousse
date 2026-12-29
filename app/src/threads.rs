@@ -19,11 +19,14 @@ pub struct Thread {
     pub root: String,
     /// Oldest first.
     pub lines: Vec<Rc<Line>>,
+    /// How many lines came before the last lost connection. What was missed
+    /// since goes after them.
+    before_gap: usize,
 }
 
 impl Thread {
     fn new(root: &str) -> Thread {
-        Thread { root: root.to_owned(), lines: Vec::new() }
+        Thread { root: root.to_owned(), lines: Vec::new(), before_gap: 0 }
     }
 
     /// The thread of `line` alone: the message it answers, then itself.
@@ -49,18 +52,34 @@ impl Thread {
         if !self.has_start()
             && let Some(first) = seen(&self.root)
         {
-            self.lines.insert(0, first);
+            self.insert_first(first);
         }
         if !self.holds(&parent.msg_id) {
-            // Older than all that was seen here: Twitch quotes it in full.
-            let at = usize::from(self.has_start() && parent.msg_id != self.root);
-            let quoted = seen(&parent.msg_id).unwrap_or_else(|| Rc::new(quoted(parent)));
-            self.lines.insert(at, quoted);
+            let missed = seen(&parent.msg_id).unwrap_or_else(|| Rc::new(quoted(parent)));
+            if parent.msg_id == self.root {
+                self.insert_first(missed);
+            } else {
+                // Sent before all that was seen since the chat connected, and
+                // most likely after the messages quoted before it.
+                let from = self.before_gap.max(usize::from(self.has_start()));
+                let at = from + self.lines[from..].iter().take_while(|l| l.time.is_empty()).count();
+                self.lines.insert(at, missed);
+            }
         }
         self.lines.push(line.clone());
         if self.lines.len() > MAX_LINES {
             // The first one stays: it says what the thread is about.
             self.lines.remove(1);
+            if self.before_gap > 1 {
+                self.before_gap -= 1;
+            }
+        }
+    }
+
+    fn insert_first(&mut self, line: Rc<Line>) {
+        self.lines.insert(0, line);
+        if self.before_gap > 0 {
+            self.before_gap += 1;
         }
     }
 }
@@ -114,7 +133,17 @@ impl Threads {
         Rc::make_mut(&mut thread).add(line, recent);
         self.0.push_back(Same(thread));
         if self.0.len() > MAX_THREADS {
-            self.0.pop_front();
+            // A thread someone else holds is open on screen: it stays.
+            let oldest = self.0.iter().position(|Same(t)| Rc::strong_count(t) == 1).unwrap_or(0);
+            self.0.remove(oldest);
+        }
+    }
+
+    /// The connection was lost: messages may be missed from here on.
+    pub fn disconnected(&mut self) {
+        for Same(t) in &mut self.0 {
+            let t = Rc::make_mut(t);
+            t.before_gap = t.lines.len();
         }
     }
 
@@ -155,7 +184,7 @@ mod tests {
     }
 
     fn line(id: &str, reply: Option<ReplyParent>) -> Rc<Line> {
-        Rc::new(Line { reply, ..quoted(&parent(id, None)) })
+        Rc::new(Line { reply, time: "12:00".into(), ..quoted(&parent(id, None)) })
     }
 
     fn ids(t: &Thread) -> Vec<&str> {
@@ -195,6 +224,41 @@ mod tests {
         let t = threads.get("a").unwrap();
         assert_eq!(ids(t), ["a", "b", "c", "d"]);
         assert!(t.has_start());
+    }
+
+    #[test]
+    fn quoted_messages_keep_their_order() {
+        let mut threads = Threads::default();
+        threads.record(&line("c", Some(parent("b1", Some("a")))), &VecDeque::new());
+        threads.record(&line("d", Some(parent("b2", Some("a")))), &VecDeque::new());
+        assert_eq!(ids(threads.get("a").unwrap()), ["b1", "b2", "c", "d"]);
+        // "e" was sent while the chat was disconnected.
+        threads.disconnected();
+        threads.record(&line("f", Some(parent("e", Some("a")))), &VecDeque::new());
+        assert_eq!(ids(threads.get("a").unwrap()), ["b1", "b2", "c", "d", "e", "f"]);
+        // The first message still goes on top, and the next missed one after "e".
+        threads.record(&line("g", Some(parent("a", Some("a")))), &VecDeque::new());
+        threads.record(&line("h", Some(parent("e2", Some("a")))), &VecDeque::new());
+        assert_eq!(ids(threads.get("a").unwrap()), ["a", "b1", "b2", "c", "d", "e", "e2", "f", "g", "h"]);
+    }
+
+    #[test]
+    fn an_open_thread_is_not_dropped() {
+        let mut threads = Threads::default();
+        threads.record(&line("b", Some(parent("a", None))), &VecDeque::new());
+        let open = threads.get("a").unwrap().clone();
+        let fill = |threads: &mut Threads, from: usize| {
+            for i in from..from + MAX_THREADS {
+                threads.record(&line(&format!("x{i}"), Some(parent(&format!("t{i}"), None))), &VecDeque::new());
+            }
+        };
+        fill(&mut threads, 0);
+        assert!(threads.get("a").is_some());
+        assert!(threads.get("t0").is_none());
+        assert_eq!(threads.0.len(), MAX_THREADS);
+        drop(open);
+        fill(&mut threads, MAX_THREADS);
+        assert!(threads.get("a").is_none());
     }
 
     #[test]

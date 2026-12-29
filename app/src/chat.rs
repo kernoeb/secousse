@@ -368,6 +368,11 @@ impl Hub {
                         self.connected.update(|m| {
                             m.insert(ch.clone(), false);
                         });
+                        self.threads.update(|t| {
+                            if let Some(t) = t.get_mut(&ch) {
+                                t.disconnected();
+                            }
+                        });
                         let hub = self;
                         set_timeout(FIRST_RECONNECT, move || hub.connect(ch));
                     }
@@ -1044,11 +1049,11 @@ fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: 
 
 /// The chat in all the room it is given, as on a phone.
 #[cfg(target_os = "android")]
-pub fn fill(ctx: Ctx, hub: Hub, source: Source) -> View {
+pub fn fill(ctx: Ctx, hub: Hub, source: Source, hidden: Memo<bool>) -> View {
     let p = follow_source(ctx, hub, source.channel, source.subscriber);
     // Back drops the answer first, then closes the thread.
     on_back_press(move || {
-        if ctx.mini.get_untracked() {
+        if ctx.mini.get_untracked() || hidden.get_untracked() {
             return false;
         }
         if p.reply_to.with_untracked(Option::is_some) {
@@ -1254,12 +1259,8 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
     // A finger has no hover for the button: a long press answers, in place of
     // the one that selects the text.
     if cfg!(target_os = "android") && answers {
-        let (target, id) = (l.reply_parent(), l.id.clone());
-        v = v
-            .on_long_press(move |_: &PressEvent| {
-                haptic(Haptic::Impact(HapticImpact::Medium));
-                p.start_reply(target.clone());
-            })
+        let id = l.id.clone();
+        v = reply_on_hold(v, p, l.reply_parent())
             .style_when(move || p.reply_to.with(|r| r.as_ref().is_some_and(|r| r.msg_id == id)), |s| s.bg(c(HOVER)));
     } else {
         v = v.select_text();
@@ -1279,9 +1280,13 @@ fn row(p: Panel, l: &Rc<Line>) -> AnyElement {
     }
     if let Some(r) = &l.reply {
         let of = l.clone();
+        let mut line = view();
+        // It takes the touch, so the row's own long press never comes here.
+        if cfg!(target_os = "android") && answers {
+            line = reply_on_hold(line, p, l.reply_parent());
+        }
         v = v.child(
-            view()
-                .group_named("thread")
+            line.group_named("thread")
                 // A button in a row whose text can be selected: a hand over it,
                 // not the text's cursor.
                 .select_none()
@@ -1400,6 +1405,14 @@ fn emote_width(w: i32, h: i32) -> f32 {
     (EMOTE_HEIGHT * w as f32 / h as f32).clamp(1.0, EMOTE_HEIGHT * 4.0)
 }
 
+/// A long press on `v` answers `to`.
+fn reply_on_hold(v: View, p: Panel, to: ReplyParent) -> View {
+    v.on_long_press(move |_: &PressEvent| {
+        haptic(Haptic::Impact(HapticImpact::Medium));
+        p.start_reply(to.clone());
+    })
+}
+
 /// Shows while the pointer is over its row.
 fn reply_button(p: Panel, target: ReplyParent) -> View {
     view()
@@ -1448,11 +1461,14 @@ fn thread_panel(p: Panel, opened: Rc<Line>) -> View {
                 .child(lucide(Lucide::X, 14.0, MUTED).group_hover_named("close-thread", |s| s.text_color(c(WHITE)))),
         );
     let id = opened.id.clone();
-    // A memo: other conversations of the channel must not redraw this one.
+    // Made once: a new one each time would redraw the panel.
+    let alone = Thread::of(&opened).map(Rc::new);
+    // A memo: other conversations of the channel must not redraw this one. The
+    // thread it holds is also what keeps the hub from dropping it.
     let thread = computed(move || {
         let (ch, root) = (p.channel()?, opened.thread_root()?);
         let kept = p.hub.threads.with(|all| all.get(&ch).and_then(|all| all.get(root).cloned()));
-        kept.or_else(|| Thread::of(&opened).map(Rc::new)).map(threads::Same)
+        kept.or_else(|| alone.clone()).map(threads::Same)
     });
     // Only the lines are built anew on an answer, so the scroll stays put.
     let lines = dynamic(move || {
@@ -1494,7 +1510,15 @@ fn thread_panel(p: Panel, opened: Rc<Line>) -> View {
 
 /// A message of a thread, in full. `opened`: the one the thread was opened from.
 fn thread_row(p: Panel, root: &str, l: &Rc<Line>, opened: bool) -> View {
-    let mut v = view().group().relative().px(px(6.0)).py(px(2.0)).rounded(px(4.0)).select_text();
+    let mut v = view().group().relative().px(px(6.0)).py(px(2.0)).rounded(px(4.0));
+    // A quoted message does not know its own thread.
+    let to = (p.logged_in() && l.can_reply()).then(|| ReplyParent { thread_id: Some(root.to_owned()), ..l.reply_parent() });
+    // As in the chat: a finger has no hover for the button.
+    let phone = cfg!(target_os = "android");
+    v = match &to {
+        Some(to) if phone => reply_on_hold(v, p, to.clone()),
+        _ => v.select_text(),
+    };
     if opened {
         v = v.bg(ca(TWITCH, 0.15));
     }
@@ -1506,9 +1530,8 @@ fn thread_row(p: Panel, root: &str, l: &Rc<Line>, opened: bool) -> View {
         v = v.child(text(tf("chat.replyingTo", &[("name", &r.display_name)])).text_size(px(11.0)).text_color(c(MUTED)).truncate());
     }
     v = v.child(message_text(p, l, &p.channel_id()));
-    if p.logged_in() && l.can_reply() {
-        // A quoted message does not know its own thread.
-        v = v.child(reply_button(p, ReplyParent { thread_id: Some(root.to_owned()), ..l.reply_parent() }));
+    if let Some(to) = to.filter(|_| !phone) {
+        v = v.child(reply_button(p, to));
     }
     v
 }
