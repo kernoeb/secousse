@@ -37,8 +37,9 @@ pub const EMOTE_HEIGHT: f32 = 24.0;
 const WIDTH: f32 = 340.0;
 /// The Tauri app's colour for users who never picked one.
 const NO_COLOR: u32 = 0xff_82_80;
-/// Twitch's for links on a dark page.
-const LINK: u32 = 0xbf_94_ff;
+/// Links: close to the text's colour, and Twitch's own under the pointer.
+const LINK: u32 = 0xc9_bc_e2;
+const LINK_HOVER: u32 = 0xbf_94_ff;
 /// `leading-tight` of 13-point text.
 const LINE_HEIGHT: f32 = 16.25;
 /// The subscriber id of the main window.
@@ -1194,14 +1195,13 @@ fn pin_banner(p: Panel, pin: Pin) -> View {
     let id = pin.id;
     view()
         .flex_row()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .px(px(12.0))
         .py(px(8.0))
         .border_b_1()
         .border_color(c(BORDER))
-        .bg(c(SURFACE_ALT))
         .test_id("chat-pin")
-        .child(lucide(Lucide::Pin, 14.0, TWITCH).flex_none())
+        .child(lucide(Lucide::Pin, 14.0, MUTED).flex_none())
         .child(
             view()
                 .flex_1()
@@ -1229,7 +1229,7 @@ fn pin_banner(p: Panel, pin: Pin) -> View {
                 .child(
                     view().select_text().child(
                         body.child(words)
-                            .text_size(px(13.0))
+                            .text_size(px(12.0))
                             .line_height(px(LINE_HEIGHT))
                             .text_color(c(FG))
                             .number_of_lines(move || if whole.get() { 0_u32 } else { 2 }),
@@ -1431,7 +1431,7 @@ fn with_emotes(mut body: Text, hub: Hub, channel_id: &str, message: &str, ranges
             Part::Link { text: s, url } => body.child(
                 text(s)
                     .text_color(c(LINK))
-                    .underline()
+                    .hover(|s| s.text_color(c(LINK_HOVER)).underline())
                     .cursor(Cursor::Pointer)
                     .on_press(move || drop(open_url(url.clone()))),
             ),
