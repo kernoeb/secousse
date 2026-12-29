@@ -14,6 +14,7 @@ use nsh_core::platform::HourCycle;
 use nsh_core::prelude::*;
 use nsh_core::{TouchEvent, TouchPhase};
 use nsh_icon_lucide::Lucide;
+use secousse_core::model::Pin;
 use secousse_core::{ChatClear, ChatEvent, ChatMessage, EmoteRange, ReplyParent};
 
 use crate::i18n::{t, tf};
@@ -37,8 +38,13 @@ pub const EMOTE_HEIGHT: f32 = 24.0;
 const WIDTH: f32 = 340.0;
 /// The Tauri app's colour for users who never picked one.
 const NO_COLOR: u32 = 0xff_82_80;
+/// Links: close to the text's colour, and Twitch's own under the pointer.
+const LINK: u32 = 0xc9_bc_e2;
+const LINK_HOVER: u32 = 0xbf_94_ff;
 /// `leading-tight` of 13-point text.
 const LINE_HEIGHT: f32 = 16.25;
+/// The most a pinned message takes, 8 lines: the rest scrolls.
+const PIN_HEIGHT: f32 = 130.0;
 /// The subscriber id of the main window.
 pub const MAIN: &str = "main";
 
@@ -218,6 +224,8 @@ pub struct Hub {
     global_badges: Signal<Rc<HashMap<String, String>>>,
     /// By channel id.
     channels: Signal<HashMap<String, Rc<ChannelSets>>>,
+    /// The pinned messages the user closed, by id, in every view.
+    closed_pins: Signal<HashSet<String>>,
     /// How wide each emote seen is, by URL: known once its image loaded.
     emote_widths: Stored<HashMap<String, f32>>,
     /// Where `core` sends every channel's events: one loop here reads them. The
@@ -247,6 +255,7 @@ impl Hub {
             global_twitch: signal(Rc::default()),
             global_badges: signal(Rc::default()),
             channels: signal(HashMap::new()),
+            closed_pins: signal(HashSet::new()),
             emote_widths: stored(HashMap::new()),
             events: stored(tx),
             owner: Owner::current(),
@@ -675,9 +684,10 @@ fn twitch_emote_map(data: &serde_json::Value) -> HashMap<String, String> {
 pub enum Part {
     Text(String),
     Emote { name: String, url: String },
+    Link { text: String, url: String },
 }
 
-/// Splits a message into text and emotes. Twitch's own come as code point
+/// Splits a message into text, links and emotes. Twitch's own come as code point
 /// ranges; the others are words matched by name.
 pub fn parts(message: &str, ranges: &[EmoteRange], emote: impl Fn(&str) -> Option<String>) -> Vec<Part> {
     let chars: Vec<char> = message.chars().collect();
@@ -692,7 +702,7 @@ pub fn parts(message: &str, ranges: &[EmoteRange], emote: impl Fn(&str) -> Optio
             }
             match emote(word) {
                 Some(url) => out.push(Part::Emote { name: std::mem::take(word), url }),
-                None => push_text(out, &std::mem::take(word)),
+                None => push_word(out, &std::mem::take(word)),
             }
         };
         for ch in s.chars() {
@@ -719,6 +729,61 @@ pub fn parts(message: &str, ranges: &[EmoteRange], emote: impl Fn(&str) -> Optio
     let rest: String = chars.get(at..).unwrap_or_default().iter().collect();
     words(&rest, &mut out);
     out
+}
+
+/// The endings that make a link of an address without `https://`, as people
+/// write them in a chat. Not all that exist: "ok.so" is a sentence.
+const ENDINGS: [&str; 22] = [
+    "com", "net", "org", "tv", "gg", "io", "co", "me", "be", "ly", "app", "dev", "link", "live", "shop", "store", "xyz", "fr", "es", "de", "uk", "eu",
+];
+
+/// The address `word` opens, if it is a link.
+fn link_url(word: &str) -> Option<String> {
+    let scheme = ["https://", "http://"].iter().find(|s| word.get(..s.len()).is_some_and(|w| w.eq_ignore_ascii_case(s)));
+    let rest = scheme.map_or(word, |s| &word[s.len()..]);
+    // All of it is checked: in "twitch.tv:x@evil.com", the site is evil.com.
+    let site = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = site.split_once(':').unwrap_or((site, "0"));
+    let (_, ending) = host.rsplit_once('.')?;
+    let valid = host.split('.').all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-')) && port.parse::<u16>().is_ok();
+    if !valid || (scheme.is_none() && !ENDINGS.iter().any(|e| ending.eq_ignore_ascii_case(e))) {
+        return None;
+    }
+    Some(if scheme.is_some() { word.to_owned() } else { format!("https://{word}") })
+}
+
+/// Without the punctuation after a link. A bracket opened in the link is part
+/// of it, as in "wiki/Rust_(language)".
+fn trim_link_end(mut s: &str) -> &str {
+    while let Some(last) = s.chars().next_back() {
+        let extra = |open: char| s.matches(last).count() > s.matches(open).count();
+        let cut = match last {
+            ')' => extra('('),
+            ']' => extra('['),
+            _ => ['>', '"', '.', ',', '!', '?', ';', ':'].contains(&last),
+        };
+        if !cut {
+            break;
+        }
+        s = &s[..s.len() - last.len_utf8()];
+    }
+    s
+}
+
+/// A word that is no emote: a link, without the punctuation around it, or text.
+fn push_word(out: &mut Vec<Part>, word: &str) {
+    let core = word.trim_start_matches(['(', '[', '<', '"']);
+    let before = &word[..word.len() - core.len()];
+    let core = trim_link_end(core);
+    let Some(url) = link_url(core) else { return push_text(out, word) };
+    let after = &word[before.len() + core.len()..];
+    if !before.is_empty() {
+        push_text(out, before);
+    }
+    out.push(Part::Link { text: core.to_owned(), url });
+    if !after.is_empty() {
+        push_text(out, after);
+    }
 }
 
 fn push_text(out: &mut Vec<Part>, s: &str) {
@@ -1070,6 +1135,7 @@ pub fn fill(ctx: Ctx, hub: Hub, source: Source, hidden: Memo<bool>) -> View {
         .flex_1()
         .min_h(px(0.0))
         .relative()
+        .child(pinned(p))
         .child(feed(p))
         .child(composer(p))
 }
@@ -1108,6 +1174,7 @@ pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
                             .flex_1()
                             .relative()
                             .child(header(shown))
+                            .child(pinned(p))
                             .child(feed(p))
                             .child(composer(p))
                     })
@@ -1172,6 +1239,103 @@ fn header(shown: Shown) -> View {
                 .font_weight(FontWeight::BOLD),
         )
         .child(view().p(px(6.0)).opacity(0.8).child(lucide(Lucide::User, 16.0, FG)))
+}
+
+/// The channel's pinned message, read with its info every minute.
+fn pinned(p: Panel) -> View {
+    // A memo: the info changes each minute, a pin seldom.
+    let pin = computed(move || {
+        let ch = p.channel()?;
+        p.ctx.info.with(|i| i.get(&ch).and_then(|c| c.pin.clone())).filter(|pin| p.hub.closed_pins.with(|ids| !ids.contains(&pin.id)))
+    });
+    let channel_id = computed(move || p.channel_id());
+    // Out of the banner, which is made again when the emotes load.
+    let opened = signal(String::new());
+    // It gives way before the field does, in a short window.
+    view().flex_shrink(1.0).min_h(px(0.0)).child(dynamic(move || pin.get().map(|pin| pin_banner(p, pin, &channel_id.get(), opened))))
+}
+
+/// Two lines of it: a press on its title shows the rest. Its text is left to
+/// selections and links. `opened`: the id of the pin shown in full.
+fn pin_banner(p: Panel, pin: Pin, channel_id: &str, opened: Signal<String>) -> View {
+    let id = pin.id;
+    let whole = {
+        let id = id.clone();
+        computed(move || opened.with(|o| *o == id))
+    };
+    let toggle = {
+        let id = id.clone();
+        move || opened.set(if whole.get_untracked() { String::new() } else { id.clone() })
+    };
+    let body = text(format!("{}: ", pin.sender)).font_weight(FontWeight::BOLD);
+    let words = with_emotes(text("").font_weight(FontWeight::NORMAL), p, channel_id, &pin.text, &[], false, None);
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .gap(px(6.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .border_b_1()
+        .border_color(c(BORDER))
+        .test_id("chat-pin")
+        .child(lucide(Lucide::Pin, 14.0, MUTED).flex_none())
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .gap(px(2.0))
+                .child(
+                    view()
+                        .flex_none()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .group_named("pin")
+                        .cursor(Cursor::Pointer)
+                        .test_id("chat-pin-title")
+                        .on_press(toggle)
+                        .child(
+                            text(tf("chat.pinnedBy", &[("name", &pin.by)]))
+                                .text_size(px(11.0))
+                                .text_color(c(MUTED))
+                                .group_hover_named("pin", |s| s.text_color(c(FG)))
+                                .flex_shrink(1.0)
+                                .truncate(),
+                        )
+                        .child(dynamic(move || lucide(if whole.get() { Lucide::ChevronUp } else { Lucide::ChevronDown }, 12.0, MUTED))),
+                )
+                .child(
+                    scroll().flex_shrink(1.0).min_h(px(0.0)).max_h(px(PIN_HEIGHT)).child(
+                        view().select_text().child(
+                            body.child(words)
+                                .text_size(px(12.0))
+                                .line_height(px(LINE_HEIGHT))
+                                .text_color(c(FG))
+                                .number_of_lines(move || if whole.get() { 0_u32 } else { 2 }),
+                        ),
+                    ),
+                ),
+        )
+        .child(
+            view()
+                .p(px(2.0))
+                .rounded(px(4.0))
+                .flex_none()
+                .self_start()
+                .group_named("close-pin")
+                .hover(|s| s.bg(c(HOVER)))
+                .cursor(Cursor::Pointer)
+                .tooltip(tip_fn(|| t("chat.closePin")))
+                .test_id("chat-pin-close")
+                .on_press(move || {
+                    p.hub.closed_pins.update(|ids| {
+                        ids.insert(id.clone());
+                    });
+                })
+                .child(lucide(Lucide::X, 14.0, MUTED).group_hover_named("close-pin", |s| s.text_color(c(WHITE)))),
+        )
 }
 
 /// The messages, and the button back to the last one: over them, so that it
@@ -1354,17 +1518,41 @@ fn message_text(p: Panel, l: &Line, channel_id: &str) -> Text {
     if l.action {
         body = body.italic();
     }
+    let to = (cfg!(target_os = "android") && p.logged_in() && l.can_reply()).then(|| l.reply_parent());
+    line.child(with_emotes(body, p, channel_id, &l.message, &l.emotes, deleted, to))
+}
+
+/// Adds `message` to `body`, its emotes drawn and its links live. A deleted
+/// one is grey, and its links are text. A link takes the touch from its row:
+/// a long press on it answers `to` instead.
+fn with_emotes(mut body: Text, p: Panel, channel_id: &str, message: &str, ranges: &[EmoteRange], grey: bool, to: Option<ReplyParent>) -> Text {
     let hub = p.hub;
-    for part in parts(&l.message, &l.emotes, |w| hub.emote(channel_id, w)) {
+    for part in parts(message, ranges, |w| hub.emote(channel_id, w)) {
         body = match part {
             Part::Text(s) => body.child(s),
+            Part::Link { text: s, .. } if grey => body.child(s),
+            Part::Link { text: s, url } => {
+                let mut link = text(s)
+                    .text_color(c(LINK))
+                    .hover(|s| s.text_color(c(LINK_HOVER)).underline())
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || drop(open_url(url.clone())));
+                if let Some(to) = to.clone() {
+                    link = link.on_long_press(move |_: &PressEvent| {
+                        haptic(Haptic::Impact(HapticImpact::Medium));
+                        p.reply_to.set(Some(to.clone()));
+                        p.field.focus();
+                    });
+                }
+                body.child(link)
+            }
             Part::Emote { url, .. } => {
                 let img = emote_image(hub, url);
-                body.child(if deleted { img.grayscale(1.0) } else { img })
+                body.child(if grey { img.grayscale(1.0) } else { img })
             }
         };
     }
-    line.child(body)
+    body
 }
 
 /// An emote at the height of a line. A remote image has no width until it
@@ -1745,6 +1933,28 @@ mod tests {
                 Part::Text(" !".into()),
             ]
         );
+    }
+
+    #[test]
+    fn links_are_found_without_their_punctuation() {
+        let link = |t: &str, u: &str| Part::Link { text: t.into(), url: u.into() };
+        let of = |m: &str| parts(m, &[], |_| None);
+        assert_eq!(of("Play Here: playlirik.com"), vec![Part::Text("Play Here: ".into()), link("playlirik.com", "https://playlirik.com")]);
+        assert_eq!(
+            of("(https://a.b/c?d=1.), ok"),
+            vec![Part::Text("(".into()), link("https://a.b/c?d=1", "https://a.b/c?d=1"), Part::Text(".), ok".into())]
+        );
+        let wiki = "https://en.wikipedia.org/wiki/Rust_(language)";
+        assert_eq!(of(wiki), vec![link(wiki, wiki)]);
+        assert_eq!(of(&format!("({wiki}).")), vec![Part::Text("(".into()), link(wiki, wiki), Part::Text(").".into())]);
+        assert_eq!(of("a.com:8080/x"), vec![link("a.com:8080/x", "https://a.com:8080/x")]);
+        // A site hidden behind the name of another one.
+        for plain in ["twitch.tv:x@evil.com/drops", "https://twitch.tv:x@evil.com", "https://twitch.tv@evil.com", "https://twitch.tv\\@evil.com"] {
+            assert_eq!(of(plain), vec![Part::Text(plain.into())], "{plain}");
+        }
+        for plain in ["ok.so", "wait...what", "1.5", "https://", ".com", "a@b.com", "javascript://x.com"] {
+            assert_eq!(of(plain), vec![Part::Text(plain.into())], "{plain}");
+        }
     }
 
     #[test]

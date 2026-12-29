@@ -12,6 +12,17 @@ pub struct Channel {
     pub stream: Option<Stream>,
     /// Other streamers live in the same Stream Together session.
     pub guests: Vec<Guest>,
+    /// The message pinned over its chat. Only `get_user_info` asks for it.
+    pub pin: Option<Pin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Pin {
+    pub id: String,
+    pub sender: String,
+    pub text: String,
+    /// Who pinned it.
+    pub by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -69,6 +80,17 @@ fn stream(v: &Value) -> Option<Stream> {
     })
 }
 
+fn pin(user: &Value) -> Option<Pin> {
+    let node = &user["channel"]["pinnedChatMessages"]["edges"][0]["node"];
+    let message = &node["pinnedMessage"];
+    Some(Pin {
+        id: node["id"].as_str()?.to_owned(),
+        sender: s(&message["sender"]["displayName"]),
+        text: message["content"]["text"].as_str().filter(|t| !t.is_empty())?.to_owned(),
+        by: s(&node["pinnedBy"]["displayName"]),
+    })
+}
+
 fn guests(v: &Value) -> Vec<Guest> {
     v["collaboration"]["guests"]
         .as_array()
@@ -95,6 +117,7 @@ pub fn channel(user: &Value) -> Option<Channel> {
         avatar: s(&user["profileImageURL"]),
         stream: stream(&user["stream"]),
         guests: guests(user),
+        pin: pin(user),
     })
 }
 
@@ -116,6 +139,7 @@ pub fn top_streams(data: &Value) -> Vec<Channel> {
                 avatar: s(&b["profileImageURL"]),
                 stream: stream(node),
                 guests: Vec::new(),
+                pin: None,
             })
         })
         .collect()
@@ -181,5 +205,16 @@ mod tests {
     fn reads_an_offline_user() {
         let c = super::channel(&json!({"id": "1", "login": "x", "displayName": "X", "stream": null})).unwrap();
         assert!(c.stream.is_none());
+        assert!(c.pin.is_none());
+    }
+
+    #[test]
+    fn reads_the_pinned_message() {
+        let user = |edges| json!({"id": "1", "login": "x", "channel": {"pinnedChatMessages": {"edges": edges}}});
+        let node = json!({"id": "p", "pinnedBy": {"displayName": "Mod"},
+            "pinnedMessage": {"content": {"text": "hello"}, "sender": {"displayName": "Ann"}}});
+        let pin = super::channel(&user(json!([{"node": node}]))).unwrap().pin.unwrap();
+        assert_eq!((pin.id.as_str(), pin.sender.as_str(), pin.text.as_str(), pin.by.as_str()), ("p", "Ann", "hello", "Mod"));
+        assert!(super::channel(&user(json!([]))).unwrap().pin.is_none());
     }
 }
