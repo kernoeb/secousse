@@ -27,6 +27,9 @@ pub struct ReplyParent {
     pub user_login: String,
     pub display_name: String,
     pub body: String,
+    /// The message that began the thread, when Twitch names it.
+    #[serde(default)]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -342,6 +345,7 @@ fn parse_reply(tags: &str) -> Option<ReplyParent> {
         user_login,
         display_name,
         body: action_text(&body).map_or_else(|| body.clone(), str::to_string),
+        thread_id: irc_tag(tags, "reply-thread-parent-msg-id").filter(|s| !s.is_empty()).map(str::to_string),
     })
 }
 
@@ -535,6 +539,7 @@ mod tests {
         let line = "@badges=;color=#FF0000;display-name=Child\\sName;emotes=25:16-20;id=m-1;\
 reply-parent-display-name=Parent_User;reply-parent-msg-body=a\\sb\\:c\\\\d\\nxé;\
 reply-parent-msg-id=p-1;reply-parent-user-id=42;reply-parent-user-login=parent_user;\
+reply-thread-parent-msg-id=t-1;reply-thread-parent-user-login=first;\
 user-id=7 :child!child@child.tmi.twitch.tv PRIVMSG #dallas :@Parent_User hi Kappa";
         assert_eq!(irc_command(line), "PRIVMSG");
         let msg = parse_irc_message(line).unwrap();
@@ -547,6 +552,7 @@ user-id=7 :child!child@child.tmi.twitch.tv PRIVMSG #dallas :@Parent_User hi Kapp
         assert_eq!(reply.user_login, "parent_user");
         assert_eq!(reply.display_name, "Parent_User");
         assert_eq!(reply.body, "a b;c\\d\nxé");
+        assert_eq!(reply.thread_id.as_deref(), Some("t-1"));
         assert_eq!(msg.emotes.len(), 1);
         let chars: Vec<char> = msg.message.chars().collect();
         let name: String = chars[msg.emotes[0].start..=msg.emotes[0].end].iter().collect();
@@ -597,6 +603,7 @@ user-id=7 :child!child@child.tmi.twitch.tv PRIVMSG #dallas :@Parent_User hi Kapp
             user_login: "bob".into(),
             display_name: "Bob".into(),
             body: "hello".into(),
+            thread_id: Some("t-1".into()),
         };
         let out = OutgoingMessage { text: "@bob thanks".into(), reply: Some(reply.clone()) };
         assert_eq!(format_privmsg("dallas", &out), "@reply-parent-msg-id=p-1 PRIVMSG #dallas :@bob thanks");

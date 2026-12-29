@@ -31,6 +31,7 @@ mod sidebar;
 mod slide;
 mod state;
 mod style;
+mod threads;
 mod time;
 mod twitch;
 mod update;
