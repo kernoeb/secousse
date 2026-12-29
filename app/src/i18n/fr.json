@@ -27,6 +27,7 @@
   "browse.topLive": "Meilleurs lives",
   "browse.loading": "Chargement des lives...",
   "browse.empty": "Aucun live trouvé.",
+  "browse.failed": "Connexion à Twitch impossible.",
   "browse.retry": "Réessayer",
   "actions.addToGrid": "Ajouter à la grille",
   "actions.popout": "Ouvrir dans une nouvelle fenêtre",

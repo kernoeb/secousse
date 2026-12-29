@@ -27,6 +27,7 @@
   "browse.topLive": "Top Live Streams",
   "browse.loading": "Loading streams...",
   "browse.empty": "No streams found.",
+  "browse.failed": "Cannot connect to Twitch.",
   "browse.retry": "Retry",
   "actions.addToGrid": "Add to grid",
   "actions.popout": "Open in new window",

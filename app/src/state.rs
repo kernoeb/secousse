@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 pub const GRID_MAX_TILES: usize = 4;
 /// How often the lists and the stream info refresh, as in the Tauri app.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// Tries of a first load, 30 s in all: a computer that wakes up opens the app
+/// before its network is back.
+const FIRST_LOAD_TRIES: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -97,6 +100,8 @@ pub struct Ctx {
     pub followed_loading: Signal<bool>,
     pub top: Signal<Vec<Channel>>,
     pub top_loading: Signal<bool>,
+    /// The last load of the top streams failed.
+    pub top_failed: Signal<bool>,
     /// The list on screen was pulled down, and loads again.
     pub pulled: Signal<bool>,
     /// When the thumbnails were last asked for again, in Unix seconds.
@@ -144,6 +149,7 @@ impl Ctx {
             followed_loading: signal(false),
             top: signal(Vec::new()),
             top_loading: signal(false),
+            top_failed: signal(false),
             pulled: signal(false),
             thumbs_at: signal(0),
             thumbs_sharp: stored(HashSet::new()),
@@ -276,21 +282,43 @@ impl Ctx {
         if !refresh {
             self.top_loading.set(true);
         }
+        self.fetch_top(0);
+    }
+
+    fn fetch_top(self, failures: u32) {
         let (top, loading, collabs) = (self.top, self.top_loading, self.collabs);
         self.spawn(async move {
             let res = secousse_core::spawn(async { secousse_core::client().get_top_streams(30).await }).await;
+            self.top_failed.set(!matches!(res, Ok(Ok(_))));
             match res {
                 Ok(Ok(data)) => {
                     let list = model::top_streams(&data);
                     load_collabs(collabs, &list);
                     top.set(list);
                 }
-                Ok(Err(e)) => log::warn!("top streams: {e:#}"),
+                Ok(Err(e)) => {
+                    log::warn!("top streams: {e:#}");
+                    // Still loading meanwhile: an empty list would say that nobody is live.
+                    if loading.get_untracked() && self.retry_first_load(failures, move |n| self.fetch_top(n)) {
+                        return;
+                    }
+                }
                 Err(e) => log::warn!("top streams: {e}"),
             }
             loading.set(false);
             self.pulled.set(false);
         });
+    }
+
+    /// Runs `again` a little later, unless the load failed too many times.
+    fn retry_first_load(self, failures: u32, again: impl FnOnce(u32) + 'static) -> bool {
+        let retry = failures + 1 < FIRST_LOAD_TRIES;
+        if retry {
+            self.owner.run(|| {
+                set_timeout(info_backoff(failures), move || again(failures + 1));
+            });
+        }
+        retry
     }
 
     /// The followed list is not known yet: the login is being checked, or the
@@ -339,6 +367,10 @@ impl Ctx {
 
     /// Reads who the stored login belongs to, then their followed channels.
     pub fn resolve_login(self) {
+        self.check_login(0);
+    }
+
+    fn check_login(self, failures: u32) {
         let (me, resolved) = (self.me, self.auth_resolved);
         self.spawn(async move {
             // Not on the window's thread: a locked keyring waits for its password.
@@ -353,6 +385,9 @@ impl Ctx {
                             secousse_core::set_token(None);
                         } else {
                             log::warn!("cannot check the stored login: {e:#}");
+                            if self.retry_first_load(failures, move |n| self.check_login(n)) {
+                                return;
+                            }
                         }
                         None
                     }

@@ -21,7 +21,9 @@ const SKELETON_CARDS: usize = if cfg!(target_os = "android") { 4 } else { 12 };
 
 pub fn browse(ctx: Ctx) -> Scroll {
     let empty = move || {
-        view().flex_row().items_center().gap(px(4.0)).child(tl("browse.empty", 14.0, MUTED)).child(retry(ctx))
+        view().flex_row().items_center().gap(px(4.0)).child(dynamic(move || {
+            tl(if ctx.top_failed.get() { "browse.failed" } else { "browse.empty" }, 14.0, MUTED)
+        })).child(retry(ctx))
     };
     page(ctx, ctx.top, move || ctx.top_loading.get(), "browse.topLive", empty)
 }

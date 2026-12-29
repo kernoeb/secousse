@@ -27,6 +27,7 @@
   "browse.topLive": "Directos destacados",
   "browse.loading": "Cargando directos...",
   "browse.empty": "No se encontraron directos.",
+  "browse.failed": "No se puede conectar con Twitch.",
   "browse.retry": "Reintentar",
   "actions.addToGrid": "Añadir a la cuadrícula",
   "actions.popout": "Abrir en una ventana nueva",
