@@ -1226,6 +1226,7 @@ impl Drop for SbufPlayer {
             return;
         }
         if !moving::leaves(id) {
+            moving::forget(id);
             stop(&self.av);
             return;
         }

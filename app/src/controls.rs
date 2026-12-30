@@ -2,6 +2,8 @@
 //! and pause, sound, quality, fullscreen, the LIVE badge, the loading and
 //! offline states. The controls show while the pointer moves, then hide.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use nsh_core::desktop::WindowMode;
@@ -143,6 +145,25 @@ struct State {
     shown_frame: Signal<bool>,
 }
 
+thread_local! {
+    /// The quality picked in each tile and in the small window, by channel:
+    /// the saved one is only the last pick, whatever its stream.
+    static PICKED: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+    /// Those of the streams on their way to another window.
+    static MOVING: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+}
+
+/// Before `login`'s stream leaves its window: the player that takes it keeps
+/// its quality.
+#[cfg(not(target_os = "android"))]
+pub fn hand_over(login: &str) {
+    let picked = PICKED.with(|p| p.borrow().get(login).cloned());
+    MOVING.with(|m| match picked {
+        Some(choice) => m.borrow_mut().insert(login.to_owned(), choice),
+        None => m.borrow_mut().remove(login),
+    });
+}
+
 impl State {
     /// Back from the small window: what was changed there is in the preferences.
     fn reload(self, ctx: Ctx, force: Memo<bool>, compact: Memo<bool>) {
@@ -272,7 +293,22 @@ fn live_view(
     untracked(|| {
         s.loading.set(true);
         s.shown_frame.set(false);
+        if let Some(choice) = MOVING.with(|m| m.borrow_mut().remove(channel)) {
+            s.choice.set(choice);
+            s.initialized.set(true);
+        }
     });
+    if matches!(slot, Some(crate::seekbar::Slot::Grid | crate::seekbar::Slot::Pip)) {
+        let ch = channel.to_owned();
+        effect(move || {
+            let picked = s.initialized.get().then(|| s.choice.get());
+            PICKED.with(|p| match picked {
+                Some(choice) => p.borrow_mut().insert(ch.clone(), choice),
+                // Not known yet: the saved one applies.
+                None => p.borrow_mut().remove(&ch),
+            });
+        });
+    }
     let dragging = move || rewind.is_some_and(crate::seekbar::Rewind::dragging);
     // A memo: controls rebuilt while they stay shown would drop a drag on the timeline.
     let shown = computed(move || !bare.is_some_and(|b| b.get()) && (idle.active.get() || s.paused.get() || s.menu.get() || s.volume_held.get() || dragging()));
@@ -708,6 +744,7 @@ fn quality_menu(ctx: Ctx, s: State, anchor: &ElementRef) -> Overlay {
         .on_cancel(move || s.menu.set(false))
         .child(
             view()
+                .test_id("quality-menu")
                 .min_w(px(140.0))
                 .rounded(px(8.0))
                 .overflow_hidden()

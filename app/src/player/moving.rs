@@ -60,6 +60,13 @@ pub(super) fn register(channel: &str, player: u64, picture: out::Picture, av: &A
     drop(gone);
 }
 
+/// Lets go of `player`'s picture. On the main thread only.
+pub(super) fn forget(player: u64) {
+    // Dropped once the list is free again.
+    let gone: Vec<Live> = LIVE.with(|l| l.borrow_mut().extract_if(.., |x| x.player == player).collect());
+    drop(gone);
+}
+
 /// `channel`'s stream, if it was announced. The player that takes it registers
 /// again, unless it cannot move (a pop-out's).
 pub(super) fn take(channel: &str) -> Option<Parts> {

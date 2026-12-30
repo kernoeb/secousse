@@ -150,7 +150,7 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
                             ctx.remove_tile(index.get_untracked());
                             #[cfg(not(target_os = "android"))]
                             if untracked(|| crate::pip::away(ctx, &login)) {
-                                ctx.pip.set(None);
+                                ctx.pip.update(|p| p.forget(&login));
                             }
                         }
                     }).test_id(&format!("popout-{login}")))
