@@ -289,7 +289,7 @@ fn live_view(
     let player = native(crate::player::NAME)
         .test_id(&format!("video-{channel}"))
         .prop("channel", json!(channel))
-        .when(cfg!(target_os = "macos") && matches!(slot, Some(crate::seekbar::Slot::Grid | crate::seekbar::Slot::Pip)), |v| v.prop("moves", json!(true)))
+        .when(cfg!(any(target_os = "macos", windows)) && matches!(slot, Some(crate::seekbar::Slot::Grid | crate::seekbar::Slot::Pip)), |v| v.prop("moves", json!(true)))
         .prop("muted", move || json!(s.muted.get()))
         .prop("volume", move || json!(s.volume.get()))
         .prop("paused", move || json!(s.paused.get() || away()))

@@ -38,7 +38,7 @@ mod out;
 mod out;
 #[cfg(not(target_os = "macos"))]
 mod es;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub mod moving;
 mod vod;
 
@@ -93,7 +93,7 @@ struct Av {
     /// The `quality` prop: null for auto, a height, or a rendition's name.
     want: Mutex<JsonValue>,
     /// The player that shows it: another one can take it over.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     owner: AtomicU64,
 }
 
@@ -146,10 +146,10 @@ struct SbufPlayer {
     av: Arc<Av>,
     context: Events,
     channel: Option<String>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     id: u64,
     /// Its stream came from another window: what it is given first is what it plays.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     moved: bool,
 }
 
@@ -166,7 +166,7 @@ pub fn register(components: &Components) {
 
 impl SbufPlayer {
     fn new(context: ComponentContext) -> Self {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let id = {
             static IDS: AtomicU64 = AtomicU64::new(1);
             IDS.fetch_add(1, Ordering::Relaxed)
@@ -191,7 +191,7 @@ impl SbufPlayer {
             in_ad: AtomicBool::new(false),
             pinned: AtomicBool::new(false),
             want: Mutex::new(JsonValue::Null),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             owner: AtomicU64::new(id),
         });
         let context = Events(Arc::new(Mutex::new(context)));
@@ -201,9 +201,9 @@ impl SbufPlayer {
             av,
             context,
             channel: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             id,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             moved: false,
         }
     }
@@ -1129,7 +1129,7 @@ impl NativeComponent for SbufPlayer {
 
 impl SbufPlayer {
     /// Goes on with `channel`'s stream from another window, if it is on its way.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn take_over(&mut self, channel: &str) -> bool {
         let Some(parts) = moving::take(channel) else { return false };
         log::info!("{channel}: goes on in another window");
@@ -1148,7 +1148,7 @@ impl SbufPlayer {
 
     /// Leaves a stream that came from another window as it is. True if `name`
     /// needs nothing more.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn keep(&mut self, name: &str, value: Option<&JsonValue>) -> bool {
         match name {
             "channel" => {
@@ -1168,8 +1168,7 @@ impl SbufPlayer {
             // Of the windows a stream can move between, not a pop-out's.
             "moves" => {
                 if let Some(channel) = self.channel.clone() {
-                    let parts = moving::Parts { picture: self.host.picture(), av: self.av.clone(), events: self.context.clone() };
-                    moving::register(&channel, self.id, parts);
+                    moving::register(&channel, self.id, self.host.picture(), &self.av, self.context.clone());
                 }
                 true
             }
@@ -1178,7 +1177,7 @@ impl SbufPlayer {
     }
 
     fn set(&mut self, name: &str, value: Option<&JsonValue>) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if self.keep(name, value) {
             return;
         }
@@ -1219,7 +1218,7 @@ impl SbufPlayer {
 }
 
 impl Drop for SbufPlayer {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn drop(&mut self) {
         let id = self.id;
         // Its new window has it.
@@ -1227,18 +1226,22 @@ impl Drop for SbufPlayer {
             return;
         }
         if !moving::leaves(id) {
-            moving::forget(id);
             stop(&self.av);
             return;
         }
         // Its new window opens in a moment, or never does.
+        let av = self.av.clone();
         std::thread::spawn(move || {
             std::thread::sleep(moving::WAIT);
-            out::on_main(move || moving::stop_if_left(id));
+            out::on_main(move || {
+                if av.owner.load(Ordering::SeqCst) == id {
+                    stop(&av);
+                }
+            });
         });
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     fn drop(&mut self) {
         stop(&self.av);
     }

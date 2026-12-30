@@ -189,6 +189,8 @@ struct Screen {
     size: Mutex<(u32, u32)>,
     /// The view's size, in pixels: width in the high half.
     wanted: AtomicU64,
+    /// The host that shows it, and sizes it: another window's can take it.
+    host: AtomicU64,
     /// Frames shown, for the tests.
     shown: AtomicU32,
     /// When the source was opened, until its first picture.
@@ -218,7 +220,7 @@ impl Screen {
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             factory.CreateSwapChainForComposition(&device, &desc, None)?
         };
-        Ok(Self { device, swap, size: Mutex::new(size), wanted: AtomicU64::new(0), shown: AtomicU32::new(0), opened: Mutex::default() })
+        Ok(Self { device, swap, size: Mutex::new(size), wanted: AtomicU64::new(0), host: AtomicU64::new(0), shown: AtomicU32::new(0), opened: Mutex::default() })
     }
 
     /// Copies the player's current picture, fitted in the view.
@@ -430,8 +432,8 @@ impl Output {
         if let Err(e) = &engine {
             log::error!("{e}");
         }
-        let screen = engine.as_ref().ok().map(|e| (Arc::clone(&e.screen), e.player.clone()));
-        (Self { engine }, Host { screen, visuals: None })
+        let picture = Picture(engine.as_ref().ok().map(|e| (Arc::clone(&e.screen), e.player.clone())));
+        (Self { engine }, Host::new(picture))
     }
 
     fn push(&self, frames: &[&Frame], format: &Format, shift: f64) {
@@ -586,16 +588,51 @@ pub fn warm_up() {
     });
 }
 
+/// What a player shows, which can move from a [`Host`] to another.
+#[derive(Clone)]
+pub struct Picture(Option<(Arc<Screen>, MediaPlayer)>);
+
 /// The picture's place in the window. On the window's thread only.
 pub struct Host {
-    screen: Option<(Arc<Screen>, MediaPlayer)>,
+    id: u64,
+    picture: Picture,
     /// The clip and opacity of what holds the view, then its own place.
     visuals: Option<(IDCompositionVisual2, IDCompositionVisual2)>,
 }
 
 impl Host {
+    fn new(picture: Picture) -> Self {
+        static IDS: AtomicU64 = AtomicU64::new(1);
+        let host = Self { id: IDS.fetch_add(1, Ordering::Relaxed), picture, visuals: None };
+        host.own();
+        host
+    }
+
+    fn own(&self) {
+        if let Some((screen, _)) = &self.picture.0 {
+            screen.host.store(self.id, Ordering::SeqCst);
+        }
+    }
+
+    pub fn picture(&self) -> Picture {
+        self.picture.clone()
+    }
+
+    /// Shows `picture`, taken from another window, in place of its own. The
+    /// next [`Self::placed`] gives it this view's size.
+    pub fn show(&mut self, picture: Picture) {
+        self.picture = picture;
+        self.own();
+        if let (Some((screen, _)), Some((_, inner))) = (&self.picture.0, &self.visuals) {
+            // SAFETY: a plain call on a live visual, on its thread.
+            if let Err(e) = unsafe { inner.SetContent(&screen.swap) } {
+                log::warn!("the picture stays behind: {e}");
+            }
+        }
+    }
+
     pub fn visual(&mut self, device: &IDCompositionDesktopDevice) -> Option<IDCompositionVisual2> {
-        let (screen, _) = self.screen.as_ref()?;
+        let (screen, _) = self.picture.0.as_ref()?;
         // SAFETY: plain calls on the window's composition device.
         let visuals = unsafe {
             let outer = device.CreateVisual().ok()?;
@@ -610,7 +647,7 @@ impl Host {
     }
 
     pub fn placed(&mut self, at: Option<&Placement>) {
-        let (Some((screen, player)), Some((outer, inner)), Some(at)) = (&self.screen, &self.visuals, at) else { return };
+        let (Some((screen, player)), Some((outer, inner)), Some(at)) = (&self.picture.0, &self.visuals, at) else { return };
         // SAFETY: plain calls on live visuals, on their thread.
         unsafe {
             let _ = inner.SetTransform2(&at.matrix);
@@ -618,6 +655,10 @@ impl Host {
             if let Ok(v) = outer.cast::<IDCompositionVisual3>() {
                 let _ = v.SetOpacity2(at.alpha.clamp(0.0, 1.0));
             }
+        }
+        // The window it left may draw once more.
+        if screen.host.load(Ordering::SeqCst) != self.id {
+            return;
         }
         let (w, h) = (at.size.0.max(0).unsigned_abs(), at.size.1.max(0).unsigned_abs());
         let wanted = (u64::from(w) << 32) | u64::from(h);

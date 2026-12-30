@@ -44,7 +44,7 @@ pub fn open(ctx: Ctx, login: &str) {
 /// The next player of `login` goes on from where the one at `from` is.
 fn send(login: &str, from: Slot) {
     seekbar::hand_over(login, from);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     crate::player::moving::announce(login);
 }
 
