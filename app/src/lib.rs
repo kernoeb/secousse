@@ -24,6 +24,8 @@ mod navbar;
 mod pin;
 #[cfg(target_os = "android")]
 mod phone;
+#[cfg(not(target_os = "android"))]
+mod pip;
 mod player;
 mod popout;
 mod seekbar;
@@ -109,6 +111,7 @@ pub fn App() -> impl IntoElement {
     let hub = chat::Hub::new(ctx);
     let full = ctx.fullscreen;
     let content = move || {
+        ctx.main_window.replace(Some(nsh_core::element::desktop::current_window()));
         controls::follow_window_fullscreen(full);
         // Bound in the main window: Escape in a pop-out leaves this fullscreen alone.
         // Bound only while fullscreen: a binding takes the key, and Escape
@@ -173,7 +176,7 @@ pub fn App() -> impl IntoElement {
     let mut attributes = WindowAttributes::default();
     attributes.title_bar = Some(bar);
     attributes.min_size = Some(Some(size(px(900.0), px(700.0))));
-    let shown = signal(true);
+    let shown = ctx.main_open;
     // As the Tauri app: closing the last window quits, rather than macOS's
     // usual app left running with no window.
     nsh_core::element::desktop::set_quit_mode(nsh_core::desktop::QuitMode::LastWindowClosed);
@@ -185,5 +188,5 @@ pub fn App() -> impl IntoElement {
         .open(shown)
         .on_open_change(move |change| shown.set(change.open))
         .content(content);
-    view().child(main).child(popout::windows(ctx, hub))
+    view().child(main).child(popout::windows(ctx, hub)).child(pip::windows(ctx))
 }

@@ -77,6 +77,10 @@ pub struct Rewind {
 thread_local! {
     /// The grid's tiles by channel: the main window's arrows seek the focused one.
     static TILES: RefCell<HashMap<String, Rewind>> = RefCell::new(HashMap::new());
+    /// The small window's player.
+    static PIP: RefCell<Option<Rewind>> = const { RefCell::new(None) };
+    /// A rewind on its way to another window, by channel.
+    static MOVING: RefCell<Option<(String, Session)>> = const { RefCell::new(None) };
 }
 
 /// Where a player with rewind sits. Only grid tiles go in [`TILES`]: a
@@ -85,6 +89,19 @@ thread_local! {
 pub enum Slot {
     Grid,
     Popout,
+    Pip,
+}
+
+/// Before `login`'s stream leaves its window: the player that takes it goes on
+/// from the same place.
+pub fn hand_over(login: &str, from: Slot) {
+    let rw = match from {
+        Slot::Grid => TILES.with(|t| t.borrow().get(login).copied()),
+        Slot::Pip => PIP.with(|p| *p.borrow()),
+        Slot::Popout => None,
+    };
+    let session = rw.and_then(|rw| rw.session.get_untracked().map(|s| Session { at: rw.position.get_untracked(), ..s }));
+    MOVING.with(|m| *m.borrow_mut() = session.map(|s| (login.to_owned(), s)));
 }
 
 impl Rewind {
@@ -281,6 +298,10 @@ fn behind(seconds: f64) -> String {
 /// reads [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
 pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
     let rw = Rewind::new(ctx, channel, idle);
+    if let Some((_, s)) = MOVING.with(|m| m.borrow_mut().take_if(|(login, _)| login == channel)) {
+        rw.position.set(s.at);
+        rw.session.set(Some(s));
+    }
     match slot {
         Slot::Grid => {
             let key = channel.to_owned();
@@ -300,6 +321,15 @@ pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
         }
         // Bound in the pop-out's window, so its arrows act there only.
         Slot::Popout => bind_arrows(move || Some(rw)),
+        Slot::Pip => {
+            PIP.with(|p| *p.borrow_mut() = Some(rw));
+            cleanup(move || {
+                PIP.with(|p| {
+                    p.borrow_mut().take_if(|x| x.id == rw.id);
+                });
+            });
+            bind_arrows(move || Some(rw));
+        }
     }
     rw
 }

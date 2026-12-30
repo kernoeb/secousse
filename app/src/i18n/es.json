@@ -72,6 +72,10 @@
   "player.rewind": "Retroceder {seconds} s",
   "player.forward": "Avanzar {seconds} s",
   "player.timeline": "Línea de tiempo del directo",
+  "player.pip": "Modo PiP",
+  "player.pipBack": "Volver a la ventana principal",
+  "player.pipClose": "Cerrar",
+  "player.pipPlaying": "Reproduciendo en modo PiP",
   "popout.toggleChat": "Mostrar u ocultar el chat",
   "popout.alwaysOnTop": "Siempre visible"
 }

@@ -117,6 +117,12 @@ pub struct Ctx {
     pub mini: Signal<bool>,
     /// The channels open in pop-out windows.
     pub popouts: Signal<Vec<String>>,
+    /// The stream in the small window over the other apps.
+    #[cfg(not(target_os = "android"))]
+    pub pip: Signal<Option<crate::pip::Pip>>,
+    /// The main window is open: a stream can outlive it in a window of its own.
+    pub main_open: Signal<bool>,
+    pub main_window: Stored<Option<nsh_core::element::desktop::WindowRef>>,
     /// Channels whose info failed and is being read again soon.
     info_retrying: Stored<HashSet<String>>,
     /// The app's: the owner of these signals and of the loads that write them.
@@ -159,6 +165,10 @@ impl Ctx {
             mini: signal(false),
             sidebar: crate::slide::Slide::new(crate::sidebar::width(open)),
             popouts: signal(Vec::new()),
+            #[cfg(not(target_os = "android"))]
+            pip: signal(None),
+            main_open: signal(true),
+            main_window: stored(None),
             info_retrying: stored(HashSet::new()),
             owner: Owner::current(),
         }
@@ -175,6 +185,10 @@ impl Ctx {
 
     pub fn channels(self) -> Vec<String> {
         self.prefs.with(|p| p.grid_channels.clone())
+    }
+
+    pub fn channels_now(self) -> Vec<String> {
+        self.prefs.with_untracked(|p| p.grid_channels.clone())
     }
 
     pub fn focused(self) -> Option<String> {
@@ -489,6 +503,10 @@ impl Ctx {
     }
 
     fn on_screen(self, login: &str) -> bool {
+        #[cfg(not(target_os = "android"))]
+        if untracked(|| crate::pip::away(self, login)) {
+            return true;
+        }
         self.prefs.with_untracked(|p| p.grid_channels.iter().any(|c| c == login)) || self.popouts.with_untracked(|p| p.iter().any(|c| c == login))
     }
 
