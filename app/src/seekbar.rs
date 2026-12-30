@@ -58,6 +58,8 @@ pub struct Rewind {
     /// Seconds since the stream started, and the VOD's length.
     position: Signal<f64>,
     edge: Signal<f64>,
+    /// How far behind live, as shown.
+    lag: Signal<f64>,
     /// The VOD plays (its first frames are on screen).
     started: Signal<bool>,
     /// The timeline's thumb is held: the controls stay while it is.
@@ -75,6 +77,10 @@ pub struct Rewind {
 thread_local! {
     /// The grid's tiles by channel: the main window's arrows seek the focused one.
     static TILES: RefCell<HashMap<String, Rewind>> = RefCell::new(HashMap::new());
+    /// The small window's player.
+    static PIP: RefCell<Option<Rewind>> = const { RefCell::new(None) };
+    /// The rewinds on their way to another window, by channel.
+    static MOVING: RefCell<HashMap<String, Session>> = RefCell::new(HashMap::new());
 }
 
 /// Where a player with rewind sits. Only grid tiles go in [`TILES`]: a
@@ -83,6 +89,22 @@ thread_local! {
 pub enum Slot {
     Grid,
     Popout,
+    Pip,
+}
+
+/// Before `login`'s stream leaves its window: the player that takes it goes on
+/// from the same place.
+pub fn hand_over(login: &str, from: Slot) {
+    let rw = match from {
+        Slot::Grid => TILES.with(|t| t.borrow().get(login).copied()),
+        Slot::Pip => PIP.with(|p| *p.borrow()),
+        Slot::Popout => None,
+    };
+    let session = rw.and_then(|rw| rw.session.get_untracked().map(|s| Session { at: rw.position.get_untracked(), ..s }));
+    MOVING.with(|m| match session {
+        Some(s) => m.borrow_mut().insert(login.to_owned(), s),
+        None => m.borrow_mut().remove(login),
+    });
 }
 
 impl Rewind {
@@ -98,6 +120,7 @@ impl Rewind {
             entering: signal(false),
             position: signal(0.0),
             edge: signal(0.0),
+            lag: signal(0.0),
             started: signal(false),
             held: signal(false),
             blocked: signal(None),
@@ -105,6 +128,16 @@ impl Rewind {
             now,
             owner: Owner::current(),
         };
+        // The clock itself, not `now`: it ticks out of step with the position,
+        // and their difference would jump back and forth.
+        effect(move || {
+            now.get();
+            let position = rw.position.get();
+            if let Some(b) = rw.broadcast() {
+                let lag = (crate::time::now_ms() - b.started_ms) / 1000.0 - position;
+                rw.lag.set(steady(rw.lag.get_untracked(), lag));
+            }
+        });
         // A new broadcast (or none) ends a rewind of the previous one.
         effect(move || {
             let id = rw.broadcast().map(|b| b.id);
@@ -251,6 +284,12 @@ impl Rewind {
     }
 }
 
+/// What to show for a delay now of `lag`: the player tells its position every
+/// half second, so a smaller change than that is no change.
+fn steady(shown: f64, lag: f64) -> f64 {
+    if (lag - shown).abs() > 0.8 { lag } else { shown }
+}
+
 /// `-h:mm:ss`: how far behind live.
 fn behind(seconds: f64) -> String {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a non-negative number of seconds")]
@@ -262,6 +301,10 @@ fn behind(seconds: f64) -> String {
 /// reads [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
 pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
     let rw = Rewind::new(ctx, channel, idle);
+    if let Some(s) = MOVING.with(|m| m.borrow_mut().remove(channel)) {
+        rw.position.set(s.at);
+        rw.session.set(Some(s));
+    }
     match slot {
         Slot::Grid => {
             let key = channel.to_owned();
@@ -281,6 +324,15 @@ pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
         }
         // Bound in the pop-out's window, so its arrows act there only.
         Slot::Popout => bind_arrows(move || Some(rw)),
+        Slot::Pip => {
+            PIP.with(|p| *p.borrow_mut() = Some(rw));
+            cleanup(move || {
+                PIP.with(|p| {
+                    p.borrow_mut().take_if(|x| x.id == rw.id);
+                });
+            });
+            bind_arrows(move || Some(rw));
+        }
     }
     rw
 }
@@ -440,7 +492,7 @@ pub fn buttons(rw: Rewind, skips: Memo<bool>, backs: Memo<bool>) -> View {
         .child(dynamic(move || backs.get().then(|| view().flex_row().items_center().gap(px(4.0)).child(back(30)).child(back(10)))))
         .child(dynamic(move || {
             rw.rewound().then(|| {
-                let behind_now = move || rw.broadcast().map_or(String::new(), |b| behind(rw.elapsed(&b) - rw.position.get()));
+                let behind_now = move || behind(rw.lag.get());
                 view()
                     .flex_row()
                     .items_center()
@@ -480,6 +532,20 @@ pub fn buttons(rw: Rewind, skips: Memo<bool>, backs: Memo<bool>) -> View {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keeps_a_constant_delay_still() {
+        let mut shown = 0.0;
+        let mut texts = Vec::new();
+        // Playing 312 s behind, the position up to half a second old.
+        for late in [0.0, 0.5, 0.02, 0.49, 0.1] {
+            shown = super::steady(shown, 311.9 + late);
+            texts.push(super::behind(shown));
+        }
+        assert_eq!(texts, ["-0:05:11"; 5]);
+        // Paused, it grows with each second.
+        assert_eq!(super::behind(super::steady(shown, 312.9)), "-0:05:12");
+    }
+
     #[test]
     fn writes_how_far_behind_live() {
         assert_eq!(super::behind(0.0), "-0:00:00");

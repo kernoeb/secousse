@@ -86,6 +86,7 @@ pub fn channel_actions(ctx: Ctx, login: String, kind: Actions) -> View {
             let login = login.clone();
             show_add().then(|| {
                 button(kind, true)
+                    .test_id(&format!("add-{login}"))
                     .tooltip(tip_fn(|| t("actions.addToGrid")))
                     .on_press(move || ctx.add_to_grid(&login))
                     .child(match kind {

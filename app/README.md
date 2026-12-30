@@ -21,6 +21,10 @@ The graphics card decodes the video where it can, else the processor. The log sa
 
 The login is kept by the desktop's Secret Service (GNOME Keyring, KWallet). Without one, you log in again at each start.
 
+## Picture in picture
+
+A button of the player (macOS and Windows) sends the stream to a small window that stays above the other apps (`src/pip.rs`). It is our own window: macOS's picture-in-picture refuses an `AVSampleBufferDisplayLayer` (tested on macOS 15.8: `isPictureInPicturePossible` stays false). Linux has no button, as NSH cannot keep a window on top there.
+
 ## Downloads
 
 A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `app/` or the workflow itself.

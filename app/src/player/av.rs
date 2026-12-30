@@ -8,7 +8,7 @@ use std::ptr::{self, NonNull};
 use dispatch2::DispatchQueue;
 use nsh_platform_macos::{
     objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::ProtocolObject},
-    objc2_app_kit::NSView,
+    objc2_app_kit::{NSAutoresizingMaskOptions, NSView},
     objc2_foundation::{NSPoint, NSRect, NSSize},
 };
 use objc2_av_foundation::{
@@ -42,10 +42,41 @@ pub fn ready() -> bool {
     true
 }
 
-/// The view that shows the picture.
-pub struct Host(Retained<NSView>);
+/// The view of the picture, which can move from a [`Host`] to another.
+#[derive(Clone)]
+pub struct Picture(Retained<NSView>);
+
+/// The view a player gives the interface, around its picture.
+pub struct Host(Retained<NSView>, Picture);
 
 impl Host {
+    fn around(picture: Picture) -> Self {
+        #[allow(clippy::expect_used, reason = "NSH makes every native view on the main thread")]
+        let main = MainThreadMarker::new().expect("a view is made on the main thread");
+        let view = NSView::initWithFrame(NSView::alloc(main), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(16.0, 9.0)));
+        let host = Self(view, picture);
+        host.fill();
+        host
+    }
+
+    /// Shows `picture`, taken from the host it is in, in place of its own.
+    pub fn show(&mut self, picture: Picture) {
+        self.1.0.removeFromSuperview();
+        self.1 = picture;
+        self.fill();
+    }
+
+    fn fill(&self) {
+        let picture = &self.1.0;
+        picture.setFrame(self.0.bounds());
+        picture.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        self.0.addSubview(picture);
+    }
+
+    pub fn picture(&self) -> Picture {
+        self.1.clone()
+    }
+
     pub fn view(&self) -> Retained<NSView> {
         self.0.clone()
     }
@@ -220,7 +251,7 @@ impl Output {
         if std::env::var_os("SECOUSSE_MUTE").is_some() {
             output.set_muted(true);
         }
-        (output, Host(view))
+        (output, Host::around(Picture(view)))
     }
 
     /// Decodes and shows a video frame at its time.

@@ -38,6 +38,8 @@ mod out;
 mod out;
 #[cfg(not(target_os = "macos"))]
 mod es;
+#[cfg(target_os = "macos")]
+pub mod moving;
 mod vod;
 
 /// Where each segment starts on our clock, for the latency.
@@ -90,6 +92,9 @@ struct Av {
     pinned: AtomicBool,
     /// The `quality` prop: null for auto, a height, or a rendition's name.
     want: Mutex<JsonValue>,
+    /// The player that shows it: another one can take it over.
+    #[cfg(target_os = "macos")]
+    owner: AtomicU64,
 }
 
 impl Av {
@@ -124,11 +129,28 @@ impl Av {
     }
 }
 
+/// What a player tells the interface. Its threads keep it, and it follows the
+/// stream to another window.
+#[derive(Clone)]
+struct Events(Arc<Mutex<ComponentContext>>);
+
+impl Events {
+    fn emit(&self, name: &str, data: JsonValue) {
+        let to = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        to.emit(name, data);
+    }
+}
+
 struct SbufPlayer {
     host: out::Host,
     av: Arc<Av>,
-    context: ComponentContext,
+    context: Events,
     channel: Option<String>,
+    #[cfg(target_os = "macos")]
+    id: u64,
+    /// Its stream came from another window: what it is given first is what it plays.
+    #[cfg(target_os = "macos")]
+    moved: bool,
 }
 
 pub const NAME: &str = "secousse.player";
@@ -144,6 +166,11 @@ pub fn register(components: &Components) {
 
 impl SbufPlayer {
     fn new(context: ComponentContext) -> Self {
+        #[cfg(target_os = "macos")]
+        let id = {
+            static IDS: AtomicU64 = AtomicU64::new(1);
+            IDS.fetch_add(1, Ordering::Relaxed)
+        };
         #[cfg(not(target_os = "android"))]
         let (out, host) = out::Output::new();
         #[cfg(target_os = "android")]
@@ -164,9 +191,21 @@ impl SbufPlayer {
             in_ad: AtomicBool::new(false),
             pinned: AtomicBool::new(false),
             want: Mutex::new(JsonValue::Null),
+            #[cfg(target_os = "macos")]
+            owner: AtomicU64::new(id),
         });
+        let context = Events(Arc::new(Mutex::new(context)));
         start_control(av.clone(), context.clone());
-        Self { host, av, context, channel: None }
+        Self {
+            host,
+            av,
+            context,
+            channel: None,
+            #[cfg(target_os = "macos")]
+            id,
+            #[cfg(target_os = "macos")]
+            moved: false,
+        }
     }
 
     /// Pausing stops the feed and keeps the last frame. Playing again starts
@@ -238,8 +277,7 @@ impl SbufPlayer {
                 wait = Duration::from_secs(2);
                 let name = variants.get(start).map_or("", |v| &v.name);
                 context.emit("status", json!({ "text": format!("{channel} · auto ({name})") }));
-                let list: Vec<JsonValue> = variants.iter().map(|v| json!({ "name": v.name, "height": v.height })).collect();
-                context.emit("levels", json!({ "levels": list }));
+                tell_levels(&context, &variants);
                 *av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = variants;
                 if av.pinned.load(Ordering::SeqCst) || av.level.load(Ordering::SeqCst) == 0 || !current() {
                     av.level.store(start, Ordering::SeqCst);
@@ -267,6 +305,11 @@ impl SbufPlayer {
 }
 
 /// The rendition `want` names: the first of a height, or a name. None: auto.
+fn tell_levels(context: &Events, variants: &[twitch::Variant]) {
+    let list: Vec<JsonValue> = variants.iter().map(|v| json!({ "name": v.name, "height": v.height })).collect();
+    context.emit("levels", json!({ "levels": list }));
+}
+
 fn pick(levels: &[twitch::Variant], want: &JsonValue) -> Option<usize> {
     if let Some(h) = want.as_u64() {
         return levels.iter().position(|v| u64::from(v.height) == h);
@@ -817,7 +860,7 @@ fn feed(av: &Av, generation: u64) -> Result<(), twitch::Error> {
 }
 
 /// Every 250 ms: stall handling, catch-up and stats.
-fn start_control(av: Arc<Av>, context: ComponentContext) {
+fn start_control(av: Arc<Av>, context: Events) {
     let margin: f64 = std::env::var("SECOUSSE_MARGIN").ok().and_then(|m| m.parse().ok()).unwrap_or(0.6);
     std::thread::spawn(move || {
         let mut recent: VecDeque<f64> = VecDeque::new();
@@ -1085,7 +1128,60 @@ impl NativeComponent for SbufPlayer {
 }
 
 impl SbufPlayer {
+    /// Goes on with `channel`'s stream from another window, if it is on its way.
+    #[cfg(target_os = "macos")]
+    fn take_over(&mut self, channel: &str) -> bool {
+        let Some(parts) = moving::take(channel) else { return false };
+        log::info!("{channel}: goes on in another window");
+        let context = self.context.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        *parts.events.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = context;
+        parts.av.owner.store(self.id, Ordering::SeqCst);
+        self.host.show(parts.picture);
+        // Its own never played.
+        stop(&self.av);
+        self.av = parts.av;
+        self.context = parts.events;
+        self.channel = Some(channel.to_owned());
+        self.moved = true;
+        true
+    }
+
+    /// Leaves a stream that came from another window as it is. True if `name`
+    /// needs nothing more.
+    #[cfg(target_os = "macos")]
+    fn keep(&mut self, name: &str, value: Option<&JsonValue>) -> bool {
+        match name {
+            "channel" => {
+                if !value.and_then(JsonValue::as_str).is_some_and(|channel| self.take_over(channel)) {
+                    return false;
+                }
+                // Not known yet, they come later: an empty list would drop the saved quality.
+                let levels = self.av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                if !levels.is_empty() {
+                    tell_levels(&self.context, &levels);
+                }
+                let started = self.av.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner).started;
+                self.context.emit("playing", json!({ "playing": started }));
+                true
+            }
+            "rewind" if std::mem::take(&mut self.moved) => vod::Request::parse(value).is_some() == self.av.vod.active(),
+            // Of the windows a stream can move between, not a pop-out's.
+            "moves" => {
+                if let Some(channel) = self.channel.clone() {
+                    let parts = moving::Parts { picture: self.host.picture(), av: self.av.clone(), events: self.context.clone() };
+                    moving::register(&channel, self.id, parts);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn set(&mut self, name: &str, value: Option<&JsonValue>) {
+        #[cfg(target_os = "macos")]
+        if self.keep(name, value) {
+            return;
+        }
         if name == "rewind" {
             match vod::Request::parse(value) {
                 Some(request) => vod::start(&self.av, &self.context, request),
@@ -1123,22 +1219,46 @@ impl SbufPlayer {
 }
 
 impl Drop for SbufPlayer {
+    #[cfg(target_os = "macos")]
     fn drop(&mut self) {
-        self.av.alive.store(false, Ordering::SeqCst);
-        self.av.set_rate(0.0, None);
-        // The feed and control threads hold the AVFoundation objects for a
-        // moment more; the last reference is dropped on the main thread.
-        let av = self.av.clone();
+        let id = self.id;
+        // Its new window has it.
+        if self.av.owner.load(Ordering::SeqCst) != id {
+            return;
+        }
+        if !moving::leaves(id) {
+            moving::forget(id);
+            stop(&self.av);
+            return;
+        }
+        // Its new window opens in a moment, or never does.
         std::thread::spawn(move || {
-            for _ in 0..200 {
-                if Arc::strong_count(&av) == 1 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            out::on_main(move || drop(av));
+            std::thread::sleep(moving::WAIT);
+            out::on_main(move || moving::stop_if_left(id));
         });
     }
+
+    #[cfg(not(target_os = "macos"))]
+    fn drop(&mut self) {
+        stop(&self.av);
+    }
+}
+
+fn stop(av: &Arc<Av>) {
+    av.alive.store(false, Ordering::SeqCst);
+    av.set_rate(0.0, None);
+    // The feed and control threads hold the AVFoundation objects for a
+    // moment more; the last reference is dropped on the main thread.
+    let av = av.clone();
+    std::thread::spawn(move || {
+        for _ in 0..200 {
+            if Arc::strong_count(&av) == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        out::on_main(move || drop(av));
+    });
 }
 
 #[cfg(test)]

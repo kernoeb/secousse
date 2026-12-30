@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::i18n::{t, tf, viewers};
 use crate::state::Ctx;
 use crate::style::{BASE, BORDER, ELEVATED, HOVER, LIVE, MUTED, TWITCH, WHITE, c, ca, label, tl};
-use crate::widgets::{avatar, lucide};
+use crate::widgets::{avatar, lucide, tip_fn};
 
 /// As the Tauri app's `useIdleTimer(2500)`, in 500 ms ticks.
 const IDLE_TICKS: u32 = 5;
@@ -27,8 +27,12 @@ pub const TINY: f32 = 300.0;
 /// The widths the skip buttons need: live, and rewound, when more of them show.
 const SKIPS_LIVE: f32 = 360.0;
 const SKIPS_REWOUND: f32 = 500.0;
+/// The small window's button and its gap, which the widths above leave out.
+const PIP_BUTTON: f32 = 40.0;
 /// Below this a phone, once rewound, has room for the skips back or the quality.
 const PHONE_QUALITY: f32 = 384.0;
+/// The quality menu's title and borders, above its list.
+const MENU_TITLE: f32 = 40.0;
 const TICK: Duration = Duration::from_millis(500);
 const SLIDER_WIDTH: f32 = 80.0;
 const THUMB: f32 = 12.0;
@@ -139,6 +143,18 @@ struct State {
     shown_frame: Signal<bool>,
 }
 
+impl State {
+    /// Back from the small window: what was changed there is in the preferences.
+    fn reload(self, ctx: Ctx, force: Memo<bool>, compact: Memo<bool>) {
+        let (volume, muted) = ctx.prefs.with(|p| (p.volume, p.muted));
+        self.volume.set(volume);
+        self.muted.set(force.get() || (!compact.get() && muted));
+        self.paused.set(false);
+        self.choice.set(None);
+        self.initialized.set(false);
+    }
+}
+
 pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
     let Options { force_muted, compact, fullscreen, rewind, focus, phone } = opts;
     let force = computed(force_muted);
@@ -167,12 +183,28 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
         computed(move || ctx.info.with(|i| i.get(&ch).is_some_and(|c| c.stream.is_none())))
     };
     let ch = channel.to_owned();
+    #[cfg(not(target_os = "android"))]
+    let away = {
+        let ch = channel.to_owned();
+        computed(move || rewind == Some(crate::seekbar::Slot::Grid) && crate::pip::away(ctx, &ch))
+    };
+    #[cfg(not(target_os = "android"))]
+    let left = stored(false);
     view().flex_1().min_h(px(0.0)).min_w(px(0.0)).bg(c(0)).child(dynamic(move || {
+        #[cfg(not(target_os = "android"))]
+        if away.get() {
+            left.replace(true);
+            return crate::pip::placeholder(ctx, &ch).into_element();
+        }
+        #[cfg(not(target_os = "android"))]
+        if left.replace(false) {
+            untracked(|| s.reload(ctx, force, compact));
+        }
         if offline.get() {
             let page = offline_view(ctx, &ch);
             match &phone {
                 Some(p) => (p.drag)(page),
-                None => page,
+                None => page.when(rewind == Some(crate::seekbar::Slot::Pip), |v| v.window_drag(true)),
             }
             .into_element()
         } else {
@@ -257,6 +289,7 @@ fn live_view(
     let player = native(crate::player::NAME)
         .test_id(&format!("video-{channel}"))
         .prop("channel", json!(channel))
+        .when(cfg!(target_os = "macos") && matches!(slot, Some(crate::seekbar::Slot::Grid | crate::seekbar::Slot::Pip)), |v| v.prop("moves", json!(true)))
         .prop("muted", move || json!(s.muted.get()))
         .prop("volume", move || json!(s.volume.get()))
         .prop("paused", move || json!(s.paused.get() || away()))
@@ -271,6 +304,11 @@ fn live_view(
                         s.shown_frame.set(true);
                     }
                 }
+                // Rewound from its first frame, a player says nothing else.
+                "vod" if s.loading.get_untracked() && e.data.get("started").and_then(serde_json::Value::as_bool) == Some(true) => {
+                    s.loading.set(false);
+                    s.shown_frame.set(true);
+                }
                 "levels" => take_levels(ctx, s, &e.data),
                 // A call, another app's sound, unplugged headphones.
                 "interrupted" => s.paused.set(true),
@@ -281,6 +319,24 @@ fn live_view(
             }
         })
         .flex_1();
+    #[cfg(target_os = "android")]
+    let pip: Option<Rc<dyn Fn()>> = None;
+    #[cfg(not(target_os = "android"))]
+    let pip: Option<Rc<dyn Fn()>> = (crate::pip::AVAILABLE && slot == Some(crate::seekbar::Slot::Grid)).then(|| {
+        let ch = channel.to_owned();
+        Rc::new(move || {
+            // The small window starts from the saved sound, which a tile of several leaves alone.
+            if compact.get_untracked() {
+                let (volume, muted) = (s.volume.get_untracked(), s.muted.get_untracked());
+                let forced = force.get_untracked();
+                ctx.prefs.update(|p| {
+                    p.volume = volume;
+                    p.muted = if forced { p.muted } else { muted };
+                });
+            }
+            crate::pip::open(ctx, &ch);
+        }) as Rc<dyn Fn()>
+    });
     let stream = {
         let ch = channel.to_owned();
         computed(move || ctx.info.with(|i| i.get(&ch).and_then(|c| c.stream.as_ref().map(|s| s.viewers))))
@@ -295,7 +351,8 @@ fn live_view(
         .min_w(px(0.0))
         .bg(c(0))
         .overflow_hidden()
-        .cursor(move || if show() { Cursor::Default } else { Cursor::None })
+        // Hidden over the small window, it could stay so over the app behind.
+        .cursor(move || if show() || slot == Some(crate::seekbar::Slot::Pip) { Cursor::Default } else { Cursor::None })
         .on_mouse_move(move |_: &MouseEvent| idle.mark())
         .on_mouse_leave(move |_: &MouseEvent| idle.reset())
         .child(view().flex_1().child(player))
@@ -327,6 +384,8 @@ fn live_view(
                 });
             match &phone {
                 Some(p) => (p.drag)(layer),
+                // The small window has no bar: its picture moves it.
+                None if slot == Some(crate::seekbar::Slot::Pip) => view().absolute().inset(px(0.0)).window_drag(true).test_id("pip-drag"),
                 None => layer,
             }
         })
@@ -353,7 +412,7 @@ fn live_view(
         }))
         .child(dynamic(move || {
             show().then(|| {
-                let bar = controls(ctx, s, force, compact, fullscreen, rewind, width);
+                let bar = controls(ctx, s, force, compact, fullscreen, rewind, width, pip.clone());
                 // A finger does not hover: only its touches say that the bar is in use.
                 bar.when(cfg!(target_os = "android"), |v| v.on_touch(move |_: &TouchEvent| idle.mark()))
             })
@@ -412,7 +471,7 @@ fn take_levels(ctx: Ctx, s: State, data: &serde_json::Value) {
     }
 }
 
-#[allow(clippy::too_many_lines, reason = "one overlay, in the order the Tauri app lays it out")]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments, reason = "one overlay, in the order the Tauri app lays it out")]
 fn controls(
     ctx: Ctx,
     s: State,
@@ -421,6 +480,7 @@ fn controls(
     fullscreen: impl Fn() -> Option<Signal<bool>> + Copy + 'static,
     rewind: Option<crate::seekbar::Rewind>,
     width: Signal<f32>,
+    pip: Option<Rc<dyn Fn()>>,
 ) -> View {
     let set_volume = move |v: f64| {
         // A drag reports every move: only a new step is applied and saved.
@@ -530,11 +590,25 @@ fn controls(
             .child(dynamic(move || lucide(if f.get() { Lucide::Minimize } else { Lucide::Maximize }, 20.0, WHITE)))
         })
     });
+    // In a grid of several it takes the place of the fullscreen button.
+    let has_pip = pip.is_some();
+    let room = move || width.get() - if has_pip && fullscreen().is_some() { PIP_BUTTON } else { 0.0 };
+    let pip = pip.map(|open| {
+        view()
+            .p(px(8.0))
+            .rounded(px(4.0))
+            .cursor(Cursor::Pointer)
+            .hover(|st| st.bg(ca(WHITE, 0.2)))
+            .tooltip(tip_fn(|| t("player.pip")))
+            .test_id("pip")
+            .on_press(move || open())
+            .child(lucide(Lucide::PictureInPicture2, 20.0, WHITE))
+    });
     // A memo: each info refresh would rebuild the timeline, even under a drag.
     let seekable = rewind.map(|rw| (rw, computed(move || rw.visible())));
     let phone = cfg!(target_os = "android");
-    let tiny = computed(move || width.get() < if phone { PHONE_QUALITY } else { TINY } && rewind.is_some_and(crate::seekbar::Rewind::rewound));
-    let skips = computed(move || width.get() >= if rewind.is_some_and(crate::seekbar::Rewind::rewound) { SKIPS_REWOUND } else { SKIPS_LIVE });
+    let tiny = computed(move || room() < if phone { PHONE_QUALITY } else { TINY } && rewind.is_some_and(crate::seekbar::Rewind::rewound));
+    let skips = computed(move || room() >= if rewind.is_some_and(crate::seekbar::Rewind::rewound) { SKIPS_REWOUND } else { SKIPS_LIVE });
     // A phone has no arrow keys. Were they to go, a second tap on "30" would land on "LIVE".
     let backs = computed(move || skips.get() || (phone && width.get() >= SKIPS_LIVE));
     view()
@@ -557,6 +631,7 @@ fn controls(
                 .child(seekable.map(|(rw, on)| dynamic(move || on.get().then(|| crate::seekbar::buttons(rw, skips, backs)))))
                 .child(view().flex_1())
                 .child(dynamic(move || (!tiny.get()).then(quality)))
+                .child(pip)
                 .child(full),
         )
 }
@@ -621,6 +696,8 @@ fn quality_menu(ctx: Ctx, s: State, anchor: &ElementRef) -> Overlay {
             .child(on.then(|| label("✓", 12.0, TWITCH)))
     };
     let levels = s.levels.get();
+    // The small window can be shorter than the whole list.
+    let window = untracked(|| current_window().state()).map_or(f32::MAX, |w| w.content_bounds.size.height.0);
     overlay()
         .anchor(anchor)
         .placement(Placement::Top)
@@ -640,7 +717,7 @@ fn quality_menu(ctx: Ctx, s: State, anchor: &ElementRef) -> Overlay {
                 .child(view().p(px(8.0)).border_b_1().border_color(c(BORDER)).child(tl("player.quality", 12.0, MUTED).font_weight(FontWeight::SEMIBOLD)))
                 .child(
                     scroll()
-                        .max_h(px(256.0))
+                        .max_h(px((window - MENU_TITLE).clamp(0.0, 256.0)))
                         .child(item(t("player.auto"), None))
                         .children(levels.into_iter().map(move |l| item(l.0.clone(), Some(l)))),
                 ),

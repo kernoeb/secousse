@@ -72,6 +72,10 @@
   "player.rewind": "Reculer de {seconds} s",
   "player.forward": "Avancer de {seconds} s",
   "player.timeline": "Chronologie du live",
+  "player.pip": "Mode PiP",
+  "player.pipBack": "Revenir à la fenêtre principale",
+  "player.pipClose": "Fermer",
+  "player.pipPlaying": "Mode PiP en cours",
   "popout.toggleChat": "Afficher ou masquer le chat",
   "popout.alwaysOnTop": "Toujours au premier plan"
 }

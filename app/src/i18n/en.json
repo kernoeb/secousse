@@ -72,6 +72,10 @@
   "player.rewind": "Back {seconds} s",
   "player.forward": "Forward {seconds} s",
   "player.timeline": "Stream timeline",
+  "player.pip": "Picture in picture",
+  "player.pipBack": "Back to the main window",
+  "player.pipClose": "Close",
+  "player.pipPlaying": "Playing in picture in picture",
   "popout.toggleChat": "Toggle chat",
   "popout.alwaysOnTop": "Always on top"
 }

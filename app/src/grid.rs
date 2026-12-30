@@ -148,6 +148,10 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
                         move || {
                             crate::popout::open(ctx, &login);
                             ctx.remove_tile(index.get_untracked());
+                            #[cfg(not(target_os = "android"))]
+                            if untracked(|| crate::pip::away(ctx, &login)) {
+                                ctx.pip.set(None);
+                            }
                         }
                     }).test_id(&format!("popout-{login}")))
                     .child(overlay_button(Lucide::X, "actions.removeTile", c(LIVE), move || ctx.remove_tile(index.get_untracked())).test_id(&format!("remove-{login}")))
@@ -156,7 +160,7 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
 }
 
 /// `ChannelActionButtons`' overlay style: a dark square that lights up on hover.
-fn overlay_button(icon: nsh_icon::Icon, hint: &'static str, hover: AdaptiveColor, press: impl Fn() + 'static) -> View {
+pub fn overlay_button(icon: nsh_icon::Icon, hint: &'static str, hover: AdaptiveColor, press: impl Fn() + 'static) -> View {
     view()
         .p(px(6.0))
         .rounded(px(4.0))
