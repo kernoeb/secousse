@@ -97,6 +97,8 @@ struct Feed {
     video: Mutex<Lane>,
     audio: Mutex<Lane>,
     base: Mutex<f64>,
+    /// Where the source was asked to start: `base` may be a little before.
+    asked: Mutex<f64>,
     /// The player has a source over this feed.
     open: AtomicBool,
     /// That source has no audio stream: nobody would take audio frames.
@@ -119,7 +121,7 @@ impl Feed {
     }
 
     /// The source would play audio from before its start too, late: it is
-    /// dropped. Video from before it stays, for the decoder.
+    /// dropped.
     fn push_audio(&self, frame: Queued) -> Result<()> {
         if self.open.load(Ordering::SeqCst) && (self.silent.load(Ordering::SeqCst) || frame.end() <= *lock(&self.base)) {
             return Ok(());
@@ -127,8 +129,22 @@ impl Feed {
         self.push(&self.audio, frame)
     }
 
-    /// The source starts at `at`, with an audio stream or without.
+    /// The video up to `at` is queued: the picture to start on is known.
+    fn reaches(&self, at: f64) -> bool {
+        lock(&self.video).queue.back().is_some_and(|f| f.end() > at)
+    }
+
+    /// The source starts at `at`, with an audio stream or without: on the last
+    /// key frame before it. Given the frames before its start, the player
+    /// takes them for late ones, and shows only key frames from then on.
     fn start_at(&self, at: f64, silent: bool) {
+        *lock(&self.asked) = at;
+        let at = {
+            let queue = &mut lock(&self.video).queue;
+            let key = queue.iter().rposition(|f| f.sync && f.pts <= at);
+            queue.drain(..key.unwrap_or(0));
+            key.and_then(|_| queue.front()).map_or(at, |f| f.pts)
+        };
         *lock(&self.base) = at;
         self.silent.store(silent, Ordering::SeqCst);
         self.open.store(true, Ordering::SeqCst);
@@ -367,7 +383,7 @@ impl Engine {
     fn start(&self, rate: f32, at: f64) -> Result<()> {
         let ready = {
             let feed = lock(&self.feed);
-            feed.open.load(Ordering::SeqCst) && (*lock(&feed.base) - at).abs() < 0.001
+            feed.open.load(Ordering::SeqCst) && (*lock(&feed.asked) - at).abs() < 0.001
         };
         if !ready {
             self.open(at)?;
@@ -453,7 +469,8 @@ impl Output {
     pub fn prepare(&self, at: f64) {
         let Ok(engine) = &self.engine else { return };
         // The source needs both streams from the start.
-        if lock(&engine.feed).open.load(Ordering::SeqCst) || lock(&engine.formats).1.is_none() {
+        let feed = Arc::clone(&lock(&engine.feed));
+        if feed.open.load(Ordering::SeqCst) || lock(&engine.formats).1.is_none() || !feed.reaches(at) {
             return;
         }
         if let Err(e) = engine.open(at) {
@@ -661,11 +678,27 @@ mod tests {
         feed.push_audio(at(0.5)).unwrap();
         feed.push_audio(at(3.0)).unwrap();
         assert_eq!(lock(&feed.audio).queue.iter().map(|f| f.pts).collect::<Vec<_>>(), [2.0, 3.0]);
-        assert_eq!(lock(&feed.video).queue.len(), 3);
+        assert_eq!(lock(&feed.video).queue.iter().map(|f| f.pts).collect::<Vec<_>>(), [2.0]);
 
         feed.start_at(2.0, true);
         feed.push_audio(at(4.0)).unwrap();
         assert!(lock(&feed.audio).queue.is_empty());
+    }
+
+    #[test]
+    fn starts_on_the_key_frame_before() {
+        let at = |pts, sync| Queued { data: Vec::new(), pts, dts: pts, duration: 1.0, sync };
+        let feed = Feed::default();
+        for (pts, sync) in [(0.5, true), (1.5, false), (2.5, true), (3.5, false)] {
+            feed.push(&feed.video, at(pts, sync)).unwrap();
+        }
+        assert!(feed.reaches(4.0) && !feed.reaches(4.5));
+        // Nothing to start on before the first key frame: all stays.
+        feed.start_at(0.0, false);
+        assert_eq!((*lock(&feed.base), lock(&feed.video).queue.len()), (0.0, 4));
+        feed.start_at(4.0, false);
+        assert_eq!((*lock(&feed.base), *lock(&feed.asked)), (2.5, 4.0));
+        assert_eq!(lock(&feed.video).queue.iter().map(|f| f.pts).collect::<Vec<_>>(), [2.5, 3.5]);
     }
 
     #[test]
