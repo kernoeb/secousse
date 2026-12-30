@@ -31,14 +31,26 @@ pub struct Pip {
 }
 
 pub fn open(ctx: Ctx, login: &str) {
-    seekbar::hand_over(login, Slot::Grid);
+    // The stream it takes the place of goes back to its tile, if it has one.
+    let before = ctx.pip.with_untracked(|p| p.as_ref().filter(|p| p.open).map(|p| p.login.clone()));
+    if let Some(before) = before.filter(|b| b != login && ctx.channels_now().contains(b)) {
+        send(&before, Slot::Pip);
+    }
+    send(login, Slot::Grid);
     ctx.fullscreen.set(false);
     ctx.pip.set(Some(Pip { login: login.to_owned(), open: true }));
 }
 
+/// The next player of `login` goes on from where the one at `from` is.
+fn send(login: &str, from: Slot) {
+    seekbar::hand_over(login, from);
+    #[cfg(target_os = "macos")]
+    crate::player::moving::announce(login);
+}
+
 /// Plays the stream in the main window again.
 fn back(ctx: Ctx, login: &str) {
-    seekbar::hand_over(login, Slot::Pip);
+    send(login, Slot::Pip);
     // A tile without the focus would come back muted.
     match ctx.channels_now().iter().position(|c| c == login) {
         Some(at) => ctx.focus(at),
@@ -47,6 +59,10 @@ fn back(ctx: Ctx, login: &str) {
         None => ctx.select(Some(login)),
     }
     ctx.pip.set(None);
+    // A full grid gives it a pop-out, which must not end up behind.
+    if !ctx.channels_now().iter().any(|c| c == login) {
+        return;
+    }
     ctx.main_open.set(true);
     if let Some(w) = ctx.main_window.get() {
         w.restore();
@@ -159,7 +175,7 @@ fn content(ctx: Ctx, login: &str) -> View {
                     .right(px(8.0))
                     .flex_row()
                     .gap(px(4.0))
-                    .child(overlay_button(Lucide::Maximize2, "player.pipBack", ca(WHITE, 0.2), move || back(ctx, &login)).test_id("pip-back"))
+                    .child(overlay_button(Lucide::PictureInPicture2, "player.pipBack", ca(WHITE, 0.2), move || back(ctx, &login)).test_id("pip-back"))
                     .child(overlay_button(Lucide::X, "player.pipClose", c(LIVE), move || win.close()).test_id("pip-close"))
             })
         }))

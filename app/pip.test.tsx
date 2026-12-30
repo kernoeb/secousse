@@ -126,3 +126,35 @@ test("keeps the sound settings and the other streams", async () => {
   await app.waitFor(`id:video-${a}`);
   for (const ch of [b, d]) expect(app.count(`id:video-${ch}`)).toBe(1);
 }, 90000);
+
+test("one stream takes the place of another in the small window", async () => {
+  const app = await open(".", { width: 1440, height: 900 });
+  await app.waitUntil(() => app.texts().filter((t, i, all) => isLogin(t) && isCount(all[i + 2] ?? "")).length > 1, { timeout: 30000 });
+  const texts = app.texts();
+  const [a, b] = texts.filter((t, i) => isCount(texts[i + 2] ?? "") && isLogin(t)).map((n) => n.toLowerCase());
+  await app.press(`id:row-${a}`);
+  await app.press(`id:add-${b}`);
+  for (const ch of [a, b]) await app.waitFor(`id:video-${ch}`);
+  await app.wait(4000);
+  await app.hover(`id:player-${a}`);
+  // The first tile, rewound: it goes back to its tile from the same place.
+  const rewinds = app.shows("id:timeline");
+  if (rewinds) {
+    await app.press(`id:video-layer-${a}`);
+    await app.keyboard.press("left");
+    await app.waitFor("id:back-to-live", { timeout: 10000 });
+  }
+  await app.press("id:pip");
+  await app.waitUntil(() => app.windowIds().includes("pip"), { timeout: 5000 });
+  await app.wait(2000);
+  await app.hover(`id:player-${b}`);
+  await app.press("id:pip");
+  await app.waitUntil(() => app.count(`id:player-${a}`) === 1 && app.count(`id:player-${b}`) === 1, { timeout: 5000 });
+  await app.waitFor("id:pip-away");
+  await app.wait(2000);
+  if (rewinds) {
+    await app.hover(`id:player-${a}`);
+    await app.waitFor("id:back-to-live");
+  }
+  await app.screenshot("shots/pip-replaced.png");
+}, 60000);

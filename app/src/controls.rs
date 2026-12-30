@@ -289,6 +289,7 @@ fn live_view(
     let player = native(crate::player::NAME)
         .test_id(&format!("video-{channel}"))
         .prop("channel", json!(channel))
+        .when(cfg!(target_os = "macos") && matches!(slot, Some(crate::seekbar::Slot::Grid | crate::seekbar::Slot::Pip)), |v| v.prop("moves", json!(true)))
         .prop("muted", move || json!(s.muted.get()))
         .prop("volume", move || json!(s.volume.get()))
         .prop("paused", move || json!(s.paused.get() || away()))
@@ -350,7 +351,8 @@ fn live_view(
         .min_w(px(0.0))
         .bg(c(0))
         .overflow_hidden()
-        .cursor(move || if show() { Cursor::Default } else { Cursor::None })
+        // Hidden over the small window, it could stay so over the app behind.
+        .cursor(move || if show() || slot == Some(crate::seekbar::Slot::Pip) { Cursor::Default } else { Cursor::None })
         .on_mouse_move(move |_: &MouseEvent| idle.mark())
         .on_mouse_leave(move |_: &MouseEvent| idle.reset())
         .child(view().flex_1().child(player))

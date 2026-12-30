@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use nsh_core::JsonValue;
-use super::platform::ComponentContext;
+use super::Events;
 use serde_json::json;
 
 use super::{Av, Entry, Placer, START_CUSHION, demux, get, open};
@@ -83,7 +83,7 @@ impl Request {
 }
 
 /// Flushes what plays and starts the VOD at `req.at`.
-pub(super) fn start(av: &Arc<Av>, context: &ComponentContext, req: Request) {
+pub(super) fn start(av: &Arc<Av>, context: &Events, req: Request) {
     let generation = av.generation.fetch_add(1, Ordering::SeqCst) + 1;
     av.flush();
     {
@@ -205,9 +205,10 @@ fn run(av: &Av, generation: u64) -> Result<(), twitch::Error> {
     } else {
         cached
     };
-    // The rendition live was playing, else the best.
+    // The rendition live was playing, else the quality picked, else the best.
     let playing = av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(av.level.load(Ordering::SeqCst)).map(|v| v.name.clone());
-    let Some(variant) = playing.and_then(|n| variants.iter().find(|v| v.name == n)).or(variants.first()) else {
+    let picked = || super::pick(&variants, &av.want.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).and_then(|i| variants.get(i));
+    let Some(variant) = playing.and_then(|n| variants.iter().find(|v| v.name == n)).or_else(picked).or(variants.first()) else {
         return Err("the VOD has no video rendition".into());
     };
     let media = variant.url.clone();
@@ -354,7 +355,7 @@ pub(super) struct Tick {
     last_restart: u32,
 }
 
-pub(super) fn tick(av: &Arc<Av>, context: &ComponentContext, t: &mut Tick) {
+pub(super) fn tick(av: &Arc<Av>, context: &Events, t: &mut Tick) {
     t.n += 1;
     let (end, started) = {
         let tl = av.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -79,8 +79,8 @@ thread_local! {
     static TILES: RefCell<HashMap<String, Rewind>> = RefCell::new(HashMap::new());
     /// The small window's player.
     static PIP: RefCell<Option<Rewind>> = const { RefCell::new(None) };
-    /// A rewind on its way to another window, by channel.
-    static MOVING: RefCell<Option<(String, Session)>> = const { RefCell::new(None) };
+    /// The rewinds on their way to another window, by channel.
+    static MOVING: RefCell<HashMap<String, Session>> = RefCell::new(HashMap::new());
 }
 
 /// Where a player with rewind sits. Only grid tiles go in [`TILES`]: a
@@ -101,7 +101,10 @@ pub fn hand_over(login: &str, from: Slot) {
         Slot::Popout => None,
     };
     let session = rw.and_then(|rw| rw.session.get_untracked().map(|s| Session { at: rw.position.get_untracked(), ..s }));
-    MOVING.with(|m| *m.borrow_mut() = session.map(|s| (login.to_owned(), s)));
+    MOVING.with(|m| match session {
+        Some(s) => m.borrow_mut().insert(login.to_owned(), s),
+        None => m.borrow_mut().remove(login),
+    });
 }
 
 impl Rewind {
@@ -298,7 +301,7 @@ fn behind(seconds: f64) -> String {
 /// reads [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
 pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
     let rw = Rewind::new(ctx, channel, idle);
-    if let Some((_, s)) = MOVING.with(|m| m.borrow_mut().take_if(|(login, _)| login == channel)) {
+    if let Some(s) = MOVING.with(|m| m.borrow_mut().remove(channel)) {
         rw.position.set(s.at);
         rw.session.set(Some(s));
     }
