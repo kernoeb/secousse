@@ -141,7 +141,9 @@ impl Feed {
         *lock(&self.asked) = at;
         let at = {
             let queue = &mut lock(&self.video).queue;
-            let key = queue.iter().rposition(|f| f.sync && f.pts <= at);
+            // A restart asks for the time of the key frame it was on, give or
+            // take a rounding: not a reason to go back one more.
+            let key = queue.iter().rposition(|f| f.sync && f.pts <= at + 0.001);
             queue.drain(..key.unwrap_or(0));
             key.and_then(|_| queue.front()).map_or(at, |f| f.pts)
         };
@@ -699,6 +701,14 @@ mod tests {
         feed.start_at(4.0, false);
         assert_eq!((*lock(&feed.base), *lock(&feed.asked)), (2.5, 4.0));
         assert_eq!(lock(&feed.video).queue.iter().map(|f| f.pts).collect::<Vec<_>>(), [2.5, 3.5]);
+
+        // Asked for that key frame again, a rounding below it.
+        let feed = Feed::default();
+        for (pts, sync) in [(0.5, true), (1.5, false), (2.5, true), (3.5, false)] {
+            feed.push(&feed.video, at(pts, sync)).unwrap();
+        }
+        feed.start_at(2.5 - 1e-9, false);
+        assert_eq!(*lock(&feed.base), 2.5);
     }
 
     #[test]
