@@ -58,6 +58,8 @@ pub struct Rewind {
     /// Seconds since the stream started, and the VOD's length.
     position: Signal<f64>,
     edge: Signal<f64>,
+    /// How far behind live, as shown.
+    lag: Signal<f64>,
     /// The VOD plays (its first frames are on screen).
     started: Signal<bool>,
     /// The timeline's thumb is held: the controls stay while it is.
@@ -98,6 +100,7 @@ impl Rewind {
             entering: signal(false),
             position: signal(0.0),
             edge: signal(0.0),
+            lag: signal(0.0),
             started: signal(false),
             held: signal(false),
             blocked: signal(None),
@@ -105,6 +108,16 @@ impl Rewind {
             now,
             owner: Owner::current(),
         };
+        // The clock itself, not `now`: it ticks out of step with the position,
+        // and their difference would jump back and forth.
+        effect(move || {
+            now.get();
+            let position = rw.position.get();
+            if let Some(b) = rw.broadcast() {
+                let lag = (crate::time::now_ms() - b.started_ms) / 1000.0 - position;
+                rw.lag.set(steady(rw.lag.get_untracked(), lag));
+            }
+        });
         // A new broadcast (or none) ends a rewind of the previous one.
         effect(move || {
             let id = rw.broadcast().map(|b| b.id);
@@ -249,6 +262,12 @@ impl Rewind {
             _ => {}
         }
     }
+}
+
+/// What to show for a delay now of `lag`: the player tells its position every
+/// half second, so a smaller change than that is no change.
+fn steady(shown: f64, lag: f64) -> f64 {
+    if (lag - shown).abs() > 0.8 { lag } else { shown }
 }
 
 /// `-h:mm:ss`: how far behind live.
@@ -440,7 +459,7 @@ pub fn buttons(rw: Rewind, skips: Memo<bool>, backs: Memo<bool>) -> View {
         .child(dynamic(move || backs.get().then(|| view().flex_row().items_center().gap(px(4.0)).child(back(30)).child(back(10)))))
         .child(dynamic(move || {
             rw.rewound().then(|| {
-                let behind_now = move || rw.broadcast().map_or(String::new(), |b| behind(rw.elapsed(&b) - rw.position.get()));
+                let behind_now = move || behind(rw.lag.get());
                 view()
                     .flex_row()
                     .items_center()
@@ -480,6 +499,20 @@ pub fn buttons(rw: Rewind, skips: Memo<bool>, backs: Memo<bool>) -> View {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keeps_a_constant_delay_still() {
+        let mut shown = 0.0;
+        let mut texts = Vec::new();
+        // Playing 312 s behind, the position up to half a second old.
+        for late in [0.0, 0.5, 0.02, 0.49, 0.1] {
+            shown = super::steady(shown, 311.9 + late);
+            texts.push(super::behind(shown));
+        }
+        assert_eq!(texts, ["-0:05:11"; 5]);
+        // Paused, it grows with each second.
+        assert_eq!(super::behind(super::steady(shown, 312.9)), "-0:05:12");
+    }
+
     #[test]
     fn writes_how_far_behind_live() {
         assert_eq!(super::behind(0.0), "-0:00:00");
