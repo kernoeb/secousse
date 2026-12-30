@@ -37,6 +37,7 @@ const page = (lang, t) => `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${t.title}</title>
 <meta name="description" content="${t.description}">
+<meta name="google-site-verification" content="D2R9AggHCjMXaW2XBVx2GEMsRD5VPM1Ekpq-2vDl714">
 <link rel="canonical" href="${site}/${lang}/">
 ${languages.map((l) => `<link rel="alternate" hreflang="${l}" href="${site}/${l}/">`).join('\n')}
 <link rel="alternate" hreflang="x-default" href="${site}/">
