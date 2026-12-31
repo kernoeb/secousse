@@ -42,6 +42,8 @@
   "chat.pinnedBy": "Pinned by {name}",
   "chat.closePin": "Hide",
   "chat.title": "Stream Chat",
+  "chat.replay": "Chat Replay",
+  "chat.replayPlaceholder": "Go back to live to send a message",
   "chat.send": "Chat",
   "chat.open": "Open chat",
   "chat.close": "Close chat",

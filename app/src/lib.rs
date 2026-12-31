@@ -28,6 +28,7 @@ mod phone;
 mod pip;
 mod player;
 mod popout;
+mod replay;
 mod seekbar;
 mod sidebar;
 mod slide;
@@ -140,6 +141,7 @@ pub fn App() -> impl IntoElement {
         let idle = controls::Idle::new();
         let chat = chat::Source {
             channel: computed(move || ctx.focused()),
+            popout: false,
             subscriber: chat::MAIN.to_owned(),
             shown: chat::Shown::Saved(ctx),
             // With several streams, the grid's bar has the button instead: here

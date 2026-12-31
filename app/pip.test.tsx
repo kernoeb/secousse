@@ -58,7 +58,7 @@ test("goes to the small window and back", async () => {
     // out: CI's screen is 1024 px wide.
     if (app.shows("id:chat-close")) await app.press("id:chat-close");
     await app.hover(`id:player-${first}`);
-    const loading = () => app.texts().some((t) => ["Loading stream...", "Chargement du live...", "Cargando directo..."].includes(t));
+    const loading = () => app.texts().some((t) => ["Loading stream...", "Chargement du stream...", "Cargando directo..."].includes(t));
     await app.waitUntil(() => !loading(), { timeout: 15000 });
     await app.wait(3000);
     const behind = new Set<string>();

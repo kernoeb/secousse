@@ -126,6 +126,7 @@ fn content(ctx: Ctx, hub: Hub, login: &str, pinned: Signal<bool>) -> View {
                             let ch = login.clone();
                             let source = Source {
                                 channel: computed(move || Some(ch.clone())),
+                                popout: true,
                                 subscriber: subscriber(&login),
                                 shown: Shown::Local(chat_open),
                                 open_button: None,
