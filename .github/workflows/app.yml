@@ -91,6 +91,7 @@ jobs:
           nsh test --target windows --headless live.test.tsx
           # Its own folder: the grid is saved between runs.
           SECOUSSE_DATA_DIR='${{ runner.temp }}\secousse-grid' nsh test --target windows --headless windows.test.tsx
+          SECOUSSE_DATA_DIR='${{ runner.temp }}\secousse-pip' nsh test --target windows --headless pip.test.tsx
       - name: Player's numbers
         if: ${{ !cancelled() }}
         run: |
@@ -99,6 +100,9 @@ jobs:
           grep 'stats {' "$log" | sed 's/.*stats //' | jq -c '[.behindEdge,.cache,.rate,.stalls,.failed,.shown,.quality]' | awk 'NR%4==0' || true
           grid="$(cygpath -u '${{ runner.temp }}')/secousse-grid/logs/secousse.log"
           grep 'player\|WARN\|ERROR' "$grid" | grep -v 'stats {' | cut -c1-200 | tail -40 || true
+          # A stream that goes on in another window opens no source again.
+          pip="$(cygpath -u '${{ runner.temp }}')/secousse-pip/logs/secousse.log"
+          grep 'another window\|opening\|first picture\|WARN\|ERROR' "$pip" | cut -c1-200 | tail -60 || true
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

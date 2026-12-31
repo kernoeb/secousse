@@ -54,7 +54,10 @@ test("goes to the small window and back", async () => {
     await app.waitFor(`id:video-${first}`);
     await app.hover(`id:player-${first}`);
     await app.waitFor("id:back-to-live");
-    // It plays, and how far behind stays still.
+    // It plays, and how far behind stays still. A narrow player leaves that
+    // out: CI's screen is 1024 px wide.
+    if (app.shows("id:chat-close")) await app.press("id:chat-close");
+    await app.hover(`id:player-${first}`);
     const loading = () => app.texts().some((t) => ["Loading stream...", "Chargement du live...", "Cargando directo..."].includes(t));
     await app.waitUntil(() => !loading(), { timeout: 15000 });
     await app.wait(3000);
@@ -157,4 +160,59 @@ test("one stream takes the place of another in the small window", async () => {
     await app.waitFor("id:back-to-live");
   }
   await app.screenshot("shots/pip-replaced.png");
+
+  // Closed there, a stream waits for a click, whatever goes to the small window next.
+  await app.hover("id:pip-drag");
+  await app.press("id:pip-close");
+  await app.waitUntil(() => !app.windowIds().includes("pip"), { timeout: 5000 });
+  await app.hover(`id:player-${a}`);
+  await app.press("id:pip");
+  await app.waitUntil(() => app.windowIds().includes("pip"), { timeout: 5000 });
+  await app.wait(1000);
+  expect(app.count(`id:video-${b}`)).toBe(0);
 }, 60000);
+
+test("keeps the quality picked for each stream", async () => {
+  const app = await open(".", { width: 1440, height: 900 });
+  await app.waitUntil(() => app.texts().filter((t, i, all) => isLogin(t) && isCount(all[i + 2] ?? "")).length > 1, { timeout: 30000 });
+  const texts = app.texts();
+  const [a, b] = texts.filter((t, i) => isCount(texts[i + 2] ?? "") && isLogin(t)).map((n) => n.toLowerCase());
+  // The controls name the quality picked.
+  const plays = async (login: string, name: string) => {
+    await app.hover(`id:player-${login}`);
+    await app.waitFor(`id:player-${login} >> id:quality`);
+    expect(app.count(`id:player-${login} >> text:${name}`)).toBe(1);
+  };
+  // Some channels name it `480p`, others `480p30`.
+  const pick = async (login: string, height: string) => {
+    await app.hover(`id:player-${login}`);
+    await app.press(`id:player-${login} >> id:quality`);
+    await app.waitFor("id:quality-menu");
+    const name = app.texts().find((t) => t.startsWith(height)) ?? height;
+    await app.press(`id:quality-menu >> ${name}`);
+    await plays(login, name);
+    return name;
+  };
+  await app.press(`id:row-${a}`);
+  await app.press(`id:add-${b}`);
+  for (const ch of [a, b]) await app.waitFor(`id:video-${ch}`);
+  await app.wait(5000);
+  // The last pick is the one saved.
+  const kept = await pick(a, "480p");
+  await pick(b, "360p");
+
+  await app.hover(`id:player-${a}`);
+  await app.press(`id:player-${a} >> id:pip`);
+  await app.waitUntil(() => app.windowIds().includes("pip"), { timeout: 5000 });
+  await app.wait(1000);
+  await plays(a, kept);
+  const picked = await pick(b, "160p");
+  await app.hover("id:pip-drag");
+  await app.press("id:pip-back");
+  await app.waitUntil(() => !app.windowIds().includes("pip"), { timeout: 5000 });
+  await app.waitFor(`id:video-${a}`);
+  await app.wait(1000);
+  await plays(a, kept);
+  await plays(b, picked);
+  // CI takes 15 s a pick.
+}, 180000);

@@ -2,7 +2,8 @@
 //! other window takes the picture, the sound and the feed of the first one.
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use super::{Av, Events, out};
@@ -17,7 +18,10 @@ static NEXT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 struct Live {
     channel: String,
     player: u64,
-    parts: Parts,
+    picture: out::Picture,
+    /// Weak: the player keeps its stream, and stops it.
+    av: Weak<Av>,
+    events: Events,
 }
 
 pub(super) struct Parts {
@@ -44,11 +48,19 @@ pub(super) fn leaves(player: u64) -> bool {
     LIVE.with(|l| l.borrow().iter().any(|x| x.player == player && next.iter().any(|(c, at)| *c == x.channel && at.elapsed() < WAIT)))
 }
 
-pub(super) fn register(channel: &str, player: u64, parts: Parts) {
-    forget(player);
-    LIVE.with(|l| l.borrow_mut().push(Live { channel: channel.to_owned(), player, parts }));
+pub(super) fn register(channel: &str, player: u64, picture: out::Picture, av: &Arc<Av>, events: Events) {
+    let live = Live { channel: channel.to_owned(), player, picture, av: Arc::downgrade(av), events };
+    // Dropped once the list is free again.
+    let gone: Vec<Live> = LIVE.with(|l| {
+        let mut l = l.borrow_mut();
+        let gone = l.extract_if(.., |x| x.player == player || x.av.strong_count() == 0).collect();
+        l.push(live);
+        gone
+    });
+    drop(gone);
 }
 
+/// Lets go of `player`'s picture. On the main thread only.
 pub(super) fn forget(player: u64) {
     // Dropped once the list is free again.
     let gone: Vec<Live> = LIVE.with(|l| l.borrow_mut().extract_if(.., |x| x.player == player).collect());
@@ -68,16 +80,8 @@ pub(super) fn take(channel: &str) -> Option<Parts> {
     }
     LIVE.with(|l| {
         let mut l = l.borrow_mut();
-        let i = l.iter().position(|x| x.channel == channel)?;
-        Some(l.swap_remove(i).parts)
+        let i = l.iter().position(|x| x.channel == channel && x.av.upgrade().is_some_and(|av| av.alive.load(Ordering::SeqCst)))?;
+        let Live { picture, av, events, .. } = l.swap_remove(i);
+        Some(Parts { picture, av: av.upgrade()?, events })
     })
-}
-
-/// Ends a stream whose new window never came.
-pub(super) fn stop_if_left(player: u64) {
-    let av = LIVE.with(|l| l.borrow().iter().find(|x| x.player == player).map(|x| x.parts.av.clone()));
-    if let Some(av) = av {
-        forget(player);
-        super::stop(&av);
-    }
 }

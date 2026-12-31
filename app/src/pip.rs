@@ -22,43 +22,72 @@ const MARGIN: f32 = 24.0;
 /// NSH has no window level on Linux (0.11): the window would go behind.
 pub const AVAILABLE: bool = cfg!(any(target_os = "macos", windows));
 
-/// The stream sent to the small window.
-#[derive(Clone, Debug, PartialEq)]
+/// The streams that left their tile.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pip {
-    login: String,
-    /// False once closed: its tile then waits for a click, without sound.
-    open: bool,
+    /// The one in the small window.
+    playing: Option<String>,
+    /// Those closed there: their tiles wait for a click, without sound.
+    closed: Vec<String>,
+}
+
+impl Pip {
+    fn plays(&self, login: &str) -> bool {
+        self.playing.as_deref() == Some(login)
+    }
+
+    /// The stream a minute is reported for: the focused tile's, or the small
+    /// window's when that tile plays nothing.
+    pub fn watched<'a>(&'a self, focused: Option<&'a str>) -> Option<&'a str> {
+        focused.filter(|f| !self.closed.iter().any(|c| c == f)).or(self.playing.as_deref())
+    }
+
+    /// `login` plays as usual again.
+    pub fn forget(&mut self, login: &str) {
+        self.playing.take_if(|p| p == login);
+        self.closed.retain(|c| c != login);
+    }
 }
 
 pub fn open(ctx: Ctx, login: &str) {
     // The stream it takes the place of goes back to its tile, if it has one.
-    let before = ctx.pip.with_untracked(|p| p.as_ref().filter(|p| p.open).map(|p| p.login.clone()));
+    let before = ctx.pip.with_untracked(|p| p.playing.clone());
     if let Some(before) = before.filter(|b| b != login && ctx.channels_now().contains(b)) {
         send(&before, Slot::Pip);
     }
     send(login, Slot::Grid);
     ctx.fullscreen.set(false);
-    ctx.pip.set(Some(Pip { login: login.to_owned(), open: true }));
+    ctx.pip.update(|p| {
+        p.forget(login);
+        p.playing = Some(login.to_owned());
+    });
 }
 
 /// The next player of `login` goes on from where the one at `from` is.
 fn send(login: &str, from: Slot) {
     seekbar::hand_over(login, from);
-    #[cfg(target_os = "macos")]
+    crate::controls::hand_over(login);
+    #[cfg(any(target_os = "macos", windows))]
     crate::player::moving::announce(login);
 }
 
 /// Plays the stream in the main window again.
 fn back(ctx: Ctx, login: &str) {
-    send(login, Slot::Pip);
+    let tiles = ctx.channels_now();
+    // Its pop-out plays already, and a full grid opens nothing else: no player
+    // would take the stream, which would be heard without a window.
+    let taken = tiles.iter().any(|c| c == login) || tiles.len() <= 1 || ctx.can_add() || !ctx.popouts.with_untracked(|p| p.iter().any(|c| c == login));
+    if taken && ctx.pip.with_untracked(|p| p.plays(login)) {
+        send(login, Slot::Pip);
+    }
     // A tile without the focus would come back muted.
-    match ctx.channels_now().iter().position(|c| c == login) {
+    match tiles.iter().position(|c| c == login) {
         Some(at) => ctx.focus(at),
         // Several other streams stay: it joins them.
-        None if ctx.channels_now().len() > 1 => ctx.add_to_grid(login),
+        None if tiles.len() > 1 => ctx.add_to_grid(login),
         None => ctx.select(Some(login)),
     }
-    ctx.pip.set(None);
+    ctx.pip.update(|p| p.forget(login));
     // A full grid gives it a pop-out, which must not end up behind.
     if !ctx.channels_now().iter().any(|c| c == login) {
         return;
@@ -72,18 +101,21 @@ fn back(ctx: Ctx, login: &str) {
 
 /// Whether `login` left its tile for the small window.
 pub fn away(ctx: Ctx, login: &str) -> bool {
-    ctx.pip.with(|p| p.as_ref().is_some_and(|p| p.login == login))
+    ctx.pip.with(|p| p.plays(login) || p.closed.iter().any(|c| c == login))
 }
 
 /// What the tile shows meanwhile. A click brings the stream back.
 pub fn placeholder(ctx: Ctx, login: &str) -> View {
-    let open = computed(move || ctx.pip.with(|p| p.as_ref().is_some_and(|p| p.open)));
+    let open = {
+        let login = login.to_owned();
+        computed(move || ctx.pip.with(|p| p.plays(&login)))
+    };
     let channel = login.to_owned();
     let gone = login.to_owned();
     // Closed, then left for another channel: coming back plays as usual.
     cleanup(move || {
-        if ctx.pip.with_untracked(|p| p.as_ref().is_some_and(|p| p.login == gone && !p.open)) {
-            ctx.pip.set(None);
+        if ctx.pip.with_untracked(|p| p.closed.contains(&gone)) {
+            ctx.pip.update(|p| p.closed.retain(|c| *c != gone));
         }
     });
     view()
@@ -102,7 +134,7 @@ pub fn placeholder(ctx: Ctx, login: &str) -> View {
 
 /// The small window, while a stream is in it.
 pub fn windows(ctx: Ctx) -> AnyElement {
-    let shown = computed(move || ctx.pip.with(|p| p.as_ref().filter(|p| p.open).map(|p| p.login.clone())));
+    let shown = computed(move || ctx.pip.with(|p| p.playing.clone()));
     set_interval(crate::state::REFRESH_EVERY, move || {
         if let Some(ch) = shown.get_untracked() {
             ctx.load_info(&ch);
@@ -144,10 +176,11 @@ fn pip(ctx: Ctx, login: String) -> nsh_core::element::desktop::Window {
 
 fn close(ctx: Ctx) {
     let tiles = ctx.channels_now();
-    ctx.pip.update(|pip| match pip {
-        Some(p) if tiles.contains(&p.login) => p.open = false,
-        // No tile waits for a click: its channel plays as usual next time.
-        _ => *pip = None,
+    ctx.pip.update(|p| {
+        // Without a tile to wait for a click, its channel plays as usual next time.
+        if let Some(login) = p.playing.take().filter(|l| tiles.contains(l)) {
+            p.closed.push(login);
+        }
     });
 }
 
@@ -179,4 +212,21 @@ fn content(ctx: Ctx, login: &str) -> View {
                     .child(overlay_button(Lucide::X, "player.pipClose", c(LIVE), move || win.close()).test_id("pip-close"))
             })
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pip;
+
+    #[test]
+    fn reports_a_stream_that_plays() {
+        let pip = |playing: Option<&str>, closed: &[&str]| Pip { playing: playing.map(str::to_owned), closed: closed.iter().map(|c| (*c).to_owned()).collect() };
+        assert_eq!(pip(None, &[]).watched(Some("a")), Some("a"));
+        assert_eq!(pip(Some("a"), &[]).watched(Some("b")), Some("b"));
+        // Closed in the small window, a tile plays nothing.
+        assert_eq!(pip(None, &["a"]).watched(Some("a")), None);
+        assert_eq!(pip(Some("b"), &["a"]).watched(Some("a")), Some("b"));
+        // The browse page, or no main window.
+        assert_eq!(pip(Some("a"), &[]).watched(None), Some("a"));
+    }
 }
