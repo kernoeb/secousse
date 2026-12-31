@@ -54,7 +54,10 @@ test("goes to the small window and back", async () => {
     await app.waitFor(`id:video-${first}`);
     await app.hover(`id:player-${first}`);
     await app.waitFor("id:back-to-live");
-    // It plays, and how far behind stays still.
+    // It plays, and how far behind stays still. A narrow player leaves that
+    // out: CI's screen is 1024 px wide.
+    if (app.shows("id:chat-close")) await app.press("id:chat-close");
+    await app.hover(`id:player-${first}`);
     const loading = () => app.texts().some((t) => ["Loading stream...", "Chargement du live...", "Cargando directo..."].includes(t));
     await app.waitUntil(() => !loading(), { timeout: 15000 });
     await app.wait(3000);
@@ -180,31 +183,35 @@ test("keeps the quality picked for each stream", async () => {
     await app.waitFor(`id:player-${login} >> id:quality`);
     expect(app.count(`id:player-${login} >> text:${name}`)).toBe(1);
   };
-  const pick = async (login: string, name: string) => {
+  // Some channels name it `480p`, others `480p30`.
+  const pick = async (login: string, height: string) => {
     await app.hover(`id:player-${login}`);
     await app.press(`id:player-${login} >> id:quality`);
+    await app.waitFor("id:quality-menu");
+    const name = app.texts().find((t) => t.startsWith(height)) ?? height;
     await app.press(`id:quality-menu >> ${name}`);
     await plays(login, name);
+    return name;
   };
   await app.press(`id:row-${a}`);
   await app.press(`id:add-${b}`);
   for (const ch of [a, b]) await app.waitFor(`id:video-${ch}`);
   await app.wait(5000);
   // The last pick is the one saved.
-  await pick(a, "480p");
+  const kept = await pick(a, "480p");
   await pick(b, "360p");
 
   await app.hover(`id:player-${a}`);
   await app.press(`id:player-${a} >> id:pip`);
   await app.waitUntil(() => app.windowIds().includes("pip"), { timeout: 5000 });
   await app.wait(1000);
-  await plays(a, "480p");
-  await pick(b, "160p");
+  await plays(a, kept);
+  const picked = await pick(b, "160p");
   await app.hover("id:pip-drag");
   await app.press("id:pip-back");
   await app.waitUntil(() => !app.windowIds().includes("pip"), { timeout: 5000 });
   await app.waitFor(`id:video-${a}`);
   await app.wait(1000);
-  await plays(a, "480p");
-  await plays(b, "160p");
+  await plays(a, kept);
+  await plays(b, picked);
 }, 60000);
