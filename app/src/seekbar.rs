@@ -15,6 +15,7 @@ use serde_json::json;
 
 use crate::controls::Idle;
 use crate::i18n::{t, tf};
+use crate::replay::Playing;
 use crate::state::Ctx;
 use crate::style::{BORDER, ELEVATED, TWITCH, WHITE, c, ca, label, tl};
 use crate::widgets::{lucide, tip_fn};
@@ -33,6 +34,7 @@ const SKIP: f64 = 10.0;
 struct Session {
     /// The broadcast it belongs to: a new one is back to live.
     stream: String,
+    vod: String,
     url: String,
     at: f64,
     /// Counts seeks, so a seek to the same point is still a change.
@@ -206,7 +208,7 @@ impl Rewind {
                         let at = self.position.get_untracked().min(latest).max(VOD_START_MARGIN);
                         log::info!("rewind {vod}: {length:.0} s recorded, from {at:.0} s");
                         self.edge.set(length);
-                        self.start_at(b.id, url, at);
+                        self.start_at(b.id, vod, url, at);
                     }
                     Ok(Err(e)) => {
                         let e = format!("{e:#}");
@@ -230,15 +232,18 @@ impl Rewind {
             return;
         }
         if let Some(s) = self.session.get_untracked() {
-            self.start_at(s.stream, s.url, target.max(VOD_START_MARGIN));
+            self.start_at(s.stream, s.vod, s.url, target.max(VOD_START_MARGIN));
         }
     }
 
-    fn start_at(self, stream: String, url: String, at: f64) {
+    fn start_at(self, stream: String, vod: String, url: String, at: f64) {
         let seq = self.session.with_untracked(|s| s.as_ref().map_or(0, |s| s.seq + 1));
-        self.position.set(at);
-        self.started.set(false);
-        self.session.set(Some(Session { stream, url, at, seq }));
+        // At once: the chat must not take the new position for the old seek's.
+        batch(|| {
+            self.position.set(at);
+            self.started.set(false);
+            self.session.set(Some(Session { stream, vod, url, at, seq }));
+        });
     }
 
     fn go_live(self) {
@@ -263,6 +268,8 @@ impl Rewind {
 
     pub fn on_player_event(self, e: &NativeEvent) {
         match &*e.name {
+            // Sent before the last seek, it tells the old place.
+            "vod" if e.data.get("seq").and_then(JsonValue::as_u64).is_some_and(|n| self.session.with_untracked(|s| s.as_ref().is_some_and(|s| s.seq != n))) => {}
             "vod" if self.rewound() => {
                 if let Some(p) = e.data.get("position").and_then(JsonValue::as_f64) {
                     self.position.set(p);
@@ -305,6 +312,7 @@ pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
         rw.position.set(s.at);
         rw.session.set(Some(s));
     }
+    tell_chat(ctx, slot, channel, rw);
     match slot {
         Slot::Grid => {
             let key = channel.to_owned();
@@ -335,6 +343,31 @@ pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
         }
     }
     rw
+}
+
+/// Keeps [`Ctx::replays`] up to date, which the channel's chat follows. The
+/// small window's stream has its chat in the main one.
+fn tell_chat(ctx: Ctx, slot: Slot, channel: &str, rw: Rewind) {
+    let key = (slot == Slot::Popout, channel.to_owned());
+    let of = key.clone();
+    effect(move || {
+        let playing = rw.session.with(|s| s.as_ref().map(|s| Playing { player: rw.id, vod: s.vod.clone(), seq: s.seq, at: rw.position.get() }));
+        untracked(|| match playing {
+            Some(p) => ctx.replays.update(|r| {
+                r.insert(of.clone(), p);
+            }),
+            None => end_replay(ctx, &of, rw.id),
+        });
+    });
+    cleanup(move || end_replay(ctx, &key, rw.id));
+}
+
+fn end_replay(ctx: Ctx, key: &(bool, String), player: u64) {
+    if ctx.replays.with_untracked(|r| r.get(key).is_some_and(|p| p.player == player)) {
+        ctx.replays.update(|r| {
+            r.remove(key);
+        });
+    }
 }
 
 /// Binds the arrows in the current window. Every grid tile binds them and

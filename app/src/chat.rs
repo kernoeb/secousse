@@ -15,9 +15,11 @@ use nsh_core::prelude::*;
 use nsh_core::{TouchEvent, TouchPhase};
 use nsh_icon_lucide::Lucide;
 use secousse_core::model::Pin;
+use secousse_core::vod_chat::VodMessage;
 use secousse_core::{ChatClear, ChatEvent, ChatMessage, EmoteRange, ReplyParent};
 
 use crate::i18n::{t, tf};
+use crate::replay::{Feed, Playing};
 use crate::state::Ctx;
 use crate::style::{BASE, BORDER, ELEVATED, FG, HOVER, MUTED, SURFACE, SURFACE_ALT, TWITCH, TWITCH_DARK, WHITE, c, ca, tl};
 use crate::threads::{self, Thread, Threads};
@@ -411,6 +413,15 @@ impl Hub {
         });
     }
 
+    /// Drops a replay's lines.
+    fn forget(self, list: &str) {
+        if self.lines.with_untracked(|all| all.contains_key(list)) {
+            self.lines.update(|all| {
+                all.remove(list);
+            });
+        }
+    }
+
     /// Deleted messages stay, greyed out. Only the matching rows get a new
     /// value.
     fn clear(self, cl: &ChatClear) {
@@ -636,6 +647,13 @@ impl Hub {
             .with(|c| c.get(channel_id).and_then(|s| s.badges.get(&key).cloned()))
             .or_else(|| self.global_badges.with(|g| g.get(&key).cloned()))
     }
+}
+
+/// Without its id: Twitch takes no reply from here, as the live chat is far on.
+fn replayed(m: VodMessage) -> Line {
+    let time = m.sent_at.parse::<jiff::Timestamp>().map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()));
+    let time = time.map_or_default(|t| clock(t.hour(), t.minute(), locale_settings().hour_cycle));
+    Line { id: String::new(), time, ..line_of(m.message) }
 }
 
 fn line_of(m: ChatMessage) -> Line {
@@ -890,6 +908,8 @@ impl PartialEq for Same {
 #[derive(Clone)]
 pub struct Source {
     pub channel: Memo<Option<String>>,
+    /// In a pop-out, whose player rewinds on its own.
+    pub popout: bool,
     /// Its id for `core`: `main`, or the pop-out window's.
     pub subscriber: String,
     pub shown: Shown,
@@ -903,6 +923,10 @@ struct Panel {
     ctx: Ctx,
     hub: Hub,
     channel: Memo<Option<String>>,
+    /// The stream is rewound: the chat shows what was said then.
+    replaying: Memo<bool>,
+    /// Which of the hub's lists it shows: the channel's, or its own replay.
+    feed: Memo<Option<String>>,
     /// Pinned to the newest message.
     following: Signal<bool>,
     /// While the user reads older lines, the rows stay as they were: nothing
@@ -937,7 +961,7 @@ impl Panel {
     }
 
     fn live_len(self) -> usize {
-        self.channel().map_or(0, |ch| self.hub.lines.with(|m| m.get(&ch).map_or(0, VecDeque::len)))
+        self.feed.get().map_or(0, |ch| self.hub.lines.with(|m| m.get(&ch).map_or(0, VecDeque::len)))
     }
 
     fn rows(self) -> usize {
@@ -945,7 +969,7 @@ impl Panel {
     }
 
     fn row(self, i: usize) -> Option<Rc<Line>> {
-        let ch = self.channel()?;
+        let ch = self.feed.get()?;
         let frozen = self.snapshot.with(|s| s.as_ref().and_then(|v| v.get(i).cloned()));
         match frozen {
             // A frozen row still shows moderation.
@@ -964,7 +988,8 @@ impl Panel {
         if let Some(v) = self.snapshot.get() {
             return v.iter().map(|l| l.key).collect();
         }
-        self.channel()
+        self.feed
+            .get()
             .map_or_default(|ch| self.hub.lines.with(|m| m.get(&ch).map_or_default(|v| v.iter().map(|l| l.key).collect())))
     }
 
@@ -981,7 +1006,8 @@ impl Panel {
     /// New lines wait: the ones shown now stay where they are.
     fn keep_lines(self) {
         let live = self
-            .channel()
+            .feed
+            .get_untracked()
             .and_then(|ch| self.hub.lines.with_untracked(|m| m.get(&ch).map(|v| v.iter().cloned().collect::<Vec<_>>())))
             .unwrap_or_default();
         self.snapshot.set(Some(Rc::new(live)));
@@ -1025,6 +1051,17 @@ impl Panel {
         }
     }
 
+    /// Back to the newest line, with nothing open: another list shows.
+    fn reset(self) {
+        batch(|| {
+            self.thread.set(None);
+            self.reply_to.set(None);
+            self.snapshot.set(None);
+        });
+        // The list keeps its distance from the end, even with other lines.
+        self.follow();
+    }
+
     fn start_reply(self, to: ReplyParent) {
         self.reply_to.set(Some(to));
         self.field.focus();
@@ -1032,7 +1069,7 @@ impl Panel {
 
     fn send(self) {
         let Some(ch) = self.channel() else { return };
-        if !self.logged_in() || !self.connected() {
+        if !self.logged_in() || !self.connected() || self.replaying.get_untracked() {
             return;
         }
         let reply = self.reply_to.get_untracked();
@@ -1051,11 +1088,23 @@ impl Panel {
 
 /// The chat column, or the button that opens it.
 /// Joins the source's chat and follows it.
-fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: String) -> Panel {
+fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, popout: bool, subscriber: String) -> Panel {
+    let playing = computed(move || {
+        let key = (popout, channel.get()?);
+        ctx.replays.with(|r| r.get(&key).cloned())
+    });
+    let replaying = computed(move || playing.with(Option::is_some));
+    let me = next_key();
+    // No channel's name has a space.
+    let list = format!("replay {me}");
+    let shown = list.clone();
+    let feed = computed(move || if replaying.get() { Some(shown.clone()) } else { channel.get() });
     let p = Panel {
         ctx,
         hub,
         channel,
+        replaying,
+        feed,
         following: signal(true),
         snapshot: signal(None),
         user_scroll: stored(false),
@@ -1069,7 +1118,6 @@ fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: 
     // the stored login is checked, or an anonymous socket would be built and
     // rebuilt a moment later; a login change rebuilds it, since an anonymous
     // one cannot send.
-    let me = next_key();
     let sub = subscriber.clone();
     effect(move || {
         let ch = channel.get();
@@ -1096,12 +1144,7 @@ fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: 
                     hub.close(&old.channel, &sub);
                 }
                 // A reply, a thread or a frozen list belongs to the channel it was made in.
-                batch(|| {
-                    p.thread.set(None);
-                    p.reply_to.set(None);
-                    p.snapshot.set(None);
-                    p.following.set(true);
-                });
+                p.reset();
                 if let Some(new) = new {
                     hub.open(&new.channel, &sub);
                 }
@@ -1115,13 +1158,88 @@ fn follow_source(ctx: Ctx, hub: Hub, channel: Memo<Option<String>>, subscriber: 
         let logged_in = p.logged_in();
         untracked(|| hub.load_channel(&id, logged_in));
     });
+    replay(p, playing, list);
     p
+}
+
+/// Fills `list` with the VOD's chat as the video plays it.
+fn replay(p: Panel, playing: Memo<Option<Playing>>, list: String) {
+    let hub = p.hub;
+    let feed: Stored<Option<(u64, Feed)>> = stored(None);
+    // The player and the seek it is at: another one starts anew.
+    let current: Stored<Option<(u64, String, u64)>> = stored(None);
+    let owner = Owner::current();
+    let name = list.clone();
+    effect(move || {
+        let now = playing.get();
+        untracked(|| {
+            let key = now.as_ref().map(|n| (n.player, n.vod.clone(), n.seq));
+            if current.replace(key.clone()) != key {
+                feed.replace(now.as_ref().map(|n| (next_key(), Feed::new(n.at))));
+                batch(|| {
+                    p.reset();
+                    hub.forget(&name);
+                });
+            }
+            if now.is_some() {
+                advance(hub, &owner, playing, feed, &name);
+            }
+        });
+    });
+    cleanup(move || hub.forget(&list));
+}
+
+/// Shows the messages the video has reached, and loads the next ones.
+/// `feed`: with a key of its own, as a new rewind counts its seeks from 0 again.
+fn advance(hub: Hub, owner: &Owner, playing: Memo<Option<Playing>>, feed: Stored<Option<(u64, Feed)>>, list: &str) {
+    let Some(now) = playing.get_untracked() else { return };
+    let Some((asked, due, ask)) = feed.with(|f| f.as_mut().map(|(key, f)| (*key, f.due(now.at), f.ask(now.at, crate::time::now_ms())))) else { return };
+    if !due.is_empty() {
+        batch(|| due.into_iter().for_each(|m| hub.push(list, replayed(m))));
+    }
+    let Some(offset) = ask else { return };
+    let (list, again) = (list.to_owned(), owner.clone());
+    let stale = move || feed.with(|f| f.as_ref().is_none_or(|(key, _)| *key != asked));
+    owner.run(|| {
+        spawn(async move {
+            let vod = now.vod.clone();
+            let res = secousse_core::spawn(async move { secousse_core::client().get_vod_chat(&vod, offset).await }).await;
+            // A seek came in between: this page is the old place's.
+            if stale() {
+                return;
+            }
+            let time = crate::time::now_ms();
+            let error = match res {
+                Ok(Ok(page)) => {
+                    log::debug!("chat replay {}: {} messages from {offset} s", now.vod, page.messages.len());
+                    feed.with(|f| f.as_mut().map(|(_, f)| f.loaded(page, time)));
+                    None
+                }
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(e) = error {
+                log::warn!("chat replay {} at {offset} s: {e}", now.vod);
+                feed.with(|f| f.as_mut().map(|(_, f)| f.failed(time)));
+                // A paused video does not move, so nothing else would ask again.
+                again.clone().run(|| {
+                    set_timeout(RETRY_DELAY, move || {
+                        if !stale() {
+                            advance(hub, &again, playing, feed, &list);
+                        }
+                    });
+                });
+                return;
+            }
+            advance(hub, &again, playing, feed, &list);
+        });
+    });
 }
 
 /// The chat in all the room it is given, as on a phone.
 #[cfg(target_os = "android")]
 pub fn fill(ctx: Ctx, hub: Hub, source: Source, hidden: Memo<bool>) -> View {
-    let p = follow_source(ctx, hub, source.channel, source.subscriber);
+    let p = follow_source(ctx, hub, source.channel, source.popout, source.subscriber);
     // Back drops the answer first, then closes the thread.
     on_back_press(move || {
         if ctx.mini.get_untracked() || hidden.get_untracked() {
@@ -1147,8 +1265,8 @@ pub fn fill(ctx: Ctx, hub: Hub, source: Source, hidden: Memo<bool>) -> View {
 }
 
 pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
-    let Source { channel, subscriber, shown, open_button } = source;
-    let p = follow_source(ctx, hub, channel, subscriber);
+    let Source { channel, popout, subscriber, shown, open_button } = source;
+    let p = follow_source(ctx, hub, channel, popout, subscriber);
     // The column slides between its width and 0, as the Tauri chat's
     // `transition-all duration-300`; its content keeps its width and is
     // clipped, so it never reflows on the way.
@@ -1179,7 +1297,7 @@ pub fn panel(ctx: Ctx, hub: Hub, source: Source) -> AnyElement {
                             .w(px(WIDTH))
                             .flex_1()
                             .relative()
-                            .child(header(shown))
+                            .child(header(p, shown))
                             .child(pinned(p))
                             .child(feed(p))
                             .child(composer(p))
@@ -1215,7 +1333,7 @@ fn open_button(shown: Shown) -> View {
         .child(lucide(Lucide::PanelLeft, 20.0, WHITE))
 }
 
-fn header(shown: Shown) -> View {
+fn header(p: Panel, shown: Shown) -> View {
     view()
         .h(px(48.0))
         .flex_none()
@@ -1238,7 +1356,7 @@ fn header(shown: Shown) -> View {
                 .child(lucide(Lucide::PanelRight, 16.0, FG)),
         )
         .child(
-            text(move || t("chat.title").to_uppercase())
+            text(move || t(if p.replaying.get() { "chat.replay" } else { "chat.title" }).to_uppercase())
                 .text_size(px(11.0))
                 .letter_spacing(px(1.1))
                 .text_color(c(MUTED))
@@ -1777,7 +1895,7 @@ fn scroll_button(p: Panel) -> View {
 
 fn composer(p: Panel) -> View {
     let phone = cfg!(target_os = "android");
-    let usable = move || p.logged_in() && p.connected();
+    let usable = move || p.logged_in() && p.connected() && !p.replaying.get();
     let can_send = move || usable() && !p.draft.with(|d| d.trim().is_empty());
     let field = input()
         .element_ref(&p.field)
@@ -1797,7 +1915,9 @@ fn composer(p: Panel) -> View {
         .focus(|s| s.border_color(c(TWITCH)))
         .placeholder_color(rgb(MUTED).opacity(0.4).to_hsla())
         .placeholder(move || {
-            t(if !p.ctx.auth_resolved.get() {
+            t(if p.replaying.get() {
+                "chat.replayPlaceholder"
+            } else if !p.ctx.auth_resolved.get() {
                 "chat.connecting"
             } else if !p.logged_in() {
                 "chat.loginToChat"

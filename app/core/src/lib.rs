@@ -12,6 +12,7 @@ pub mod migrate;
 pub mod model;
 pub mod pictures;
 pub mod twitch;
+pub mod vod_chat;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

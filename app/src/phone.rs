@@ -405,6 +405,7 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
     );
     let source = chat::Source {
         channel: computed(move || ctx.focused()),
+        popout: false,
         subscriber: format!("{}-{}", chat::MAIN, chat::next_key()),
         shown: chat::Shown::Saved(ctx),
         open_button: None,

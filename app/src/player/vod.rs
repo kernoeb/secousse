@@ -36,6 +36,8 @@ struct Inner {
     base: Option<f64>,
     /// Where the last seek asked to go: the position until playback starts.
     target: f64,
+    /// That seek's number, sent back with each position.
+    seq: u64,
     /// The VOD's length in the last playlist read, seconds.
     edge: f64,
     /// The playlist ended (`#EXT-X-ENDLIST`): the broadcast is over.
@@ -60,7 +62,7 @@ impl State {
             Some(b) if started => b + clock,
             _ => s.target,
         };
-        s.active.then(|| Request { url: s.url.clone(), at })
+        s.active.then(|| Request { url: s.url.clone(), at, seq: s.seq })
     }
 }
 
@@ -70,6 +72,7 @@ impl State {
 pub(super) struct Request {
     url: String,
     at: f64,
+    seq: u64,
 }
 
 impl Request {
@@ -78,6 +81,7 @@ impl Request {
         Some(Request {
             url: v.get("url")?.as_str()?.to_owned(),
             at: v.get("at")?.as_f64()?.max(0.0),
+            seq: v.get("seq").and_then(JsonValue::as_u64).unwrap_or(0),
         })
     }
 }
@@ -95,6 +99,7 @@ pub(super) fn start(av: &Arc<Av>, context: &Events, req: Request) {
         s.active = true;
         s.base = None;
         s.target = req.at;
+        s.seq = req.seq;
     }
     log::info!("rewind: seek to {:.1} s", req.at);
     let (av, context) = (av.clone(), context.clone());
@@ -363,9 +368,9 @@ pub(super) fn tick(av: &Arc<Av>, context: &Events, t: &mut Tick) {
     };
     let clock = av.clock();
     let ahead = end - clock;
-    let (base, target, edge, ended, url) = {
+    let (base, target, seq, edge, ended, url) = {
         let s = av.vod.lock();
-        (s.base, s.target, s.edge, s.ended, s.url.clone())
+        (s.base, s.target, s.seq, s.edge, s.ended, s.url.clone())
     };
     let position = match base {
         Some(b) if started => b + clock,
@@ -388,13 +393,14 @@ pub(super) fn tick(av: &Arc<Av>, context: &Events, t: &mut Tick) {
             log::warn!("rewind: decoder lost, seeking again to {position:.1} s");
             t.last_restart = t.n;
             t.stalled = false;
-            start(av, context, Request { url, at: position });
+            start(av, context, Request { url, at: position, seq });
             return;
         }
     }
     if t.n.is_multiple_of(2) {
         let event = json!({
             "position": position,
+            "seq": seq,
             "edge": edge,
             "started": started,
             "buffered": started.then_some(ahead),
@@ -460,7 +466,7 @@ mod tests {
     #[test]
     fn reads_the_rewind_prop() {
         let r = Request::parse(Some(&json!({ "url": "https://u", "at": 120.5, "seq": 3 }))).unwrap();
-        assert_eq!((r.url.as_str(), r.at), ("https://u", 120.5));
+        assert_eq!((r.url.as_str(), r.at, r.seq), ("https://u", 120.5, 3));
         assert!(Request::parse(Some(&JsonValue::Null)).is_none());
         assert!(Request::parse(None).is_none());
     }

@@ -405,6 +405,52 @@ impl TwitchClient {
         }))
     }
 
+    /// The chat of a VOD around `offset` seconds: about 60 messages, the first
+    /// ones a little before it. By offset, as Twitch can refuse its cursors
+    /// ("failed integrity check").
+    pub async fn get_vod_chat(&self, vod_id: &str, offset: i64) -> Result<crate::vod_chat::VodChatPage> {
+        let query = r"
+            query VodChat($id: ID!, $offset: Int) {
+                video(id: $id) {
+                    comments(contentOffsetSeconds: $offset) {
+                        edges {
+                            node {
+                                id
+                                contentOffsetSeconds
+                                createdAt
+                                commenter { id login displayName }
+                                message {
+                                    userColor
+                                    userBadges { setID version }
+                                    fragments { text emote { emoteID } }
+                                }
+                            }
+                        }
+                        pageInfo { hasNextPage }
+                    }
+                }
+            }
+        ";
+        let payload = serde_json::json!({ "query": query, "variables": { "id": vod_id, "offset": offset } });
+
+        let res = self
+            .client
+            .post(GQL_URL)
+            .headers(self.gql_headers())
+            // The next page waits for this one.
+            .timeout(std::time::Duration::from_secs(15))
+            .json(&payload)
+            .send()
+            .await?;
+
+        let gql_res = res.json::<GQLResponse<serde_json::Value>>().await?;
+        let comments = gql_res.data.map(|d| d["video"]["comments"].clone()).unwrap_or_default();
+        if comments.is_null() {
+            return Err(anyhow::anyhow!("No VOD chat: {:?}", gql_res.errors));
+        }
+        Ok(crate::vod_chat::page(&comments))
+    }
+
     /// Usher URL and current length of a VOD. One request carries both the
     /// token and the length, so a rewind costs a single round trip.
     pub async fn get_vod_playback(&self, vod_id: &str) -> Result<serde_json::Value> {

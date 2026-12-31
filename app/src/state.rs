@@ -110,6 +110,9 @@ pub struct Ctx {
     pub thumbs_sharp: Stored<HashSet<String>>,
     /// `get_user_info` of each channel on screen, by login.
     pub info: Signal<HashMap<String, Channel>>,
+    /// The rewinds in progress, for the chats: by whether a pop-out plays it,
+    /// and channel.
+    pub replays: Signal<HashMap<(bool, String), crate::replay::Playing>>,
     /// Stream Together guests by channel id, for the lists.
     pub collabs: Signal<HashMap<String, Vec<model::Guest>>>,
     pub fullscreen: Signal<bool>,
@@ -160,6 +163,7 @@ impl Ctx {
             thumbs_at: signal(0),
             thumbs_sharp: stored(HashSet::new()),
             info: signal(HashMap::new()),
+            replays: signal(HashMap::new()),
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
             mini: signal(false),
