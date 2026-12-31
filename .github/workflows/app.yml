@@ -529,8 +529,10 @@ jobs:
           RUST_LOG: warn,secousse_nsh=debug
         run: |
           sudo apt-get install -y ./.nsh/out/secousse_*.deb
+          # Twitch can leave some streams out of its answer: one asked for can be none.
           login=$(curl -s https://gql.twitch.tv/gql -H 'Client-ID: kimne78kx3ncx6brgo4mv6wki5h1ko' \
-            -d '{"query":"{streams(first:1){edges{node{broadcaster{login}}}}}"}' | jq -r '.data.streams.edges[0].node.broadcaster.login')
+            -d '{"query":"{streams(first:10){edges{node{broadcaster{login}}}}}"}' | jq -r 'first(.data.streams.edges[].node.broadcaster.login // empty)')
+          [ -n "$login" ] || { echo "::error::Twitch gave no live stream"; exit 1; }
           mkdir -p "$SECOUSSE_DATA_DIR"
           echo "{\"gridChannels\":[\"$login\"]}" > "$SECOUSSE_DATA_DIR/prefs.json"
           xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c '
