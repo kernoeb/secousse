@@ -214,4 +214,5 @@ test("keeps the quality picked for each stream", async () => {
   await app.wait(1000);
   await plays(a, kept);
   await plays(b, picked);
-}, 60000);
+  // CI takes 15 s a pick.
+}, 180000);
