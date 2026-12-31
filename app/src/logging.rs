@@ -51,6 +51,8 @@ fn init_once() {
         log::error!("{info}");
         previous(info);
     }));
+    // `tools/update-test.sh` waits for this line.
+    log::info!("Secousse started");
 }
 
 /// Each line to stderr and, when it could be opened, to the file.

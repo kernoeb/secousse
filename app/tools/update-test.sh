@@ -89,7 +89,7 @@ is_new
 [ "$os" = windows ] || codesign --verify --deep --strict "$app"
 
 echo '== the new one starts, and finds nothing newer'
-run 'TwitchClient'
+run 'Secousse started'
 sleep 10; updates
 kill -0 "$pid"
 if grep -q 'downloading' "$log"; then echo '::error::updates to itself'; exit 1; fi
