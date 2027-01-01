@@ -31,7 +31,7 @@ A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windo
 
 ## Releases
 
-A `v1.2.3` tag builds version 1.2.3 and puts it in a **draft** release (`.github/workflows/release.yml`). The version comes from the tag and must be above the last Tauri one. Publishing the draft by hand is what updates people:
+A `v1.2.3` tag builds version 1.2.3 and puts it in a **draft** release (`.github/workflows/release.yml`). First set `version` in `app/nsh.json`, the only place that holds it, and commit: the workflow refuses a tag that differs from it. It must also be above the last Tauri one. Publishing the draft by hand is what updates people:
 
 | File | Read by | Gives |
 |---|---|---|
