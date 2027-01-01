@@ -61,8 +61,8 @@ ${languages.filter((l) => l !== lang).map((l) => `<meta property="og:locale:alte
 <link rel="preload" href="/hanken.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script src="/system.js"></script>
-<script src="/plausible.js" defer></script>
-<script async src="https://plausible.noewen.com/js/pa-_3bxJYu3LzOKht2qpvRSL.js"></script>
+<script src="/queue.js" defer></script>
+<script async src="/s/main.js"></script>
 <script src="/download.js" defer></script>
 <script src="/title.js" defer></script>
 </head>
