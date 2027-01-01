@@ -67,7 +67,7 @@ export const texts = {
     linux: ['Ubuntu 24.04 ou plus récent. Sur une autre distribution, GTK 4.14 et GStreamer 1.24 sont nécessaires.', 'Commande à lancer depuis le dossier de téléchargement :'],
     older: ['Pour les Mac Intel et les versions de macOS antérieures à la 14, téléchargez la ', 'version 0.4.5', '.'],
     legal: 'Secousse est un projet non officiel, sans lien avec Twitch.',
-    versions: 'Toutes les versions',
+    versions: 'Historique des versions',
     report: 'Signaler un problème',
     language: 'Langue',
   },
