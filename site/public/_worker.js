@@ -10,11 +10,41 @@ export function pick(header) {
   return wanted.find((w) => w.q > 0 && languages.includes(w.language))?.language ?? 'en'
 }
 
-// Only "/" comes here (see _routes.json): it answers with the page in the
-// browser's language. /en/, /fr/ and /es/ are plain files.
+const plausible = 'https://plausible.noewen.com'
+
+// Plausible through our own domain: ad blockers stop its usual address.
+async function script() {
+  const answer = await fetch(`${plausible}/js/pa-_3bxJYu3LzOKht2qpvRSL.js`)
+  if (!answer.ok) return new Response(null, { status: 502 })
+  return new Response(answer.body, {
+    headers: {
+      'Content-Type': 'application/javascript',
+      'Cache-Control': 'public, max-age=14400',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
+
+async function send(request) {
+  const headers = new Headers({ 'Content-Type': 'text/plain' })
+  for (const name of ['User-Agent', 'Accept-Language', 'Referer']) {
+    const value = request.headers.get(name)
+    if (value) headers.set(name, value)
+  }
+  // Cloudflare replaces CF-Connecting-IP on the way out; Plausible reads this one first.
+  headers.set('X-Plausible-IP', request.headers.get('CF-Connecting-IP') ?? '')
+  const answer = await fetch(`${plausible}/api/event`, { method: 'POST', headers, body: await request.text() })
+  const dropped = answer.headers.get('X-Plausible-Dropped')
+  return new Response(answer.body, { status: answer.status, headers: dropped ? { 'X-Plausible-Dropped': dropped } : {} })
+}
+
+// Only "/" and "/s/" come here (see _routes.json). "/" answers with the page in
+// the browser's language. /en/, /fr/ and /es/ are plain files.
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
+    if (url.pathname === '/s/main.js') return script()
+    if (url.pathname === '/s/send' && request.method === 'POST') return send(request)
     if (url.pathname !== '/') return env.ASSETS.fetch(request)
     url.pathname = `/${pick(request.headers.get('Accept-Language'))}/`
     const page = await env.ASSETS.fetch(new Request(url, request))
