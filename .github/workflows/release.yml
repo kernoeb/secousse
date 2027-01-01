@@ -34,6 +34,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,6 +42,10 @@ jobs:
         run: |
           version=${TAG#v}
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not v1.2.3"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            app=$(jq -r .version app/nsh.json)
+            [ "$app" = "$version" ] || { echo "::error::$TAG, but app/nsh.json says $app"; exit 1; }
+          fi
           # Neither app installs a version that is not above its own.
           last=${LAST_TAURI#v}
           if [ "$version" = "$last" ] || [ "$(printf '%s\n' "$last" "$version" | sort -V | tail -1)" != "$version" ]; then
@@ -70,8 +75,7 @@ jobs:
           version: 0.12.0
       - run: |
           cd app
-          jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
-          nsh package --target macos --arch arm64 --sign - -o ../out
+          nsh package --target macos --arch arm64 --sign - --app-version "$VERSION" -o ../out
       - run: |
           codesign --verify --deep --strict out/Secousse.app
           [ "$(plutil -extract CFBundleShortVersionString raw out/Secousse.app/Contents/Info.plist)" = "$VERSION" ]
@@ -105,8 +109,7 @@ jobs:
           version: 0.12.0
       - run: |
           cd app
-          jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
-          nsh package --target windows -o ../out
+          nsh package --target windows --app-version "$VERSION" -o ../out
       - run: |
           ls -l out
           mkdir files
@@ -147,8 +150,7 @@ jobs:
       - run: |
           mkdir files
           cd app
-          jq --arg v "$VERSION" '.version = $v' nsh.json > new.json && mv new.json nsh.json
-          nsh package --target linux --format deb -o ../out
+          nsh package --target linux --format deb --app-version "$VERSION" -o ../out
           tools/linux-deb.sh ../out/secousse_*.deb
           cp ../out/secousse_*.deb ../files/
       - uses: actions/upload-artifact@v7

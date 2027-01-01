@@ -28,7 +28,7 @@ jobs:
         shell: bash
         working-directory: app
     env:
-      VERSION: ${{ inputs.version || '0.0.1' }}
+      VERSION: ${{ inputs.version }}
       # Our key's certificate: Android refuses an update signed by another.
       CERTIFICATE: 66a05f77ebcad391b5e4f5449f9ed8397d9154a7b49b953815982065cd6e193e
     steps:
@@ -46,6 +46,9 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - name: Version
+        if: ${{ !inputs.version }}
+        run: echo "VERSION=$(jq -r .version nsh.json)" >> "$GITHUB_ENV"
       - name: Package
         env:
           KEYSTORE: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE || '' }}
@@ -65,9 +68,8 @@ jobs:
           # Android compares this number, not the version: 1.2.3 gives 10203.
           IFS=. read -r major minor patch <<< "$VERSION"
           build=$((major * 10000 + minor * 100 + patch))
-          jq --arg v "$VERSION" --argjson b "$build" '.version = $v | .build = $b' nsh.json > new.json && mv new.json nsh.json
           export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
-          ./package-android.sh --keystore "$keys/android.jks" --key-alias secousse -o ../out
+          ./package-android.sh --keystore "$keys/android.jks" --key-alias secousse --app-version "$VERSION" --build "$build" -o ../out
       - name: Check
         run: |
           mkdir ../files
