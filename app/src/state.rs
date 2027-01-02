@@ -403,11 +403,20 @@ impl Ctx {
     /// those already on screen.
     #[cfg(not(target_os = "android"))]
     fn tell_new_lives(self, user: &str, list: &[Channel]) {
+        // Logged out while the list was loading.
+        if !self.me.with_untracked(|me| me.as_ref().is_some_and(|m| m.id == user)) {
+            return;
+        }
         let news = self.seen_lives.with(|s| s.news(user, list, crate::time::now_ms()));
         if !self.prefs.with_untracked(|p| p.notify_live) {
             return;
         }
-        for ch in news.iter().filter(|c| !self.on_screen(&c.login)) {
+        // The grid is kept without the main window, but shows nothing then.
+        let main = self.main_open.get_untracked();
+        let shown = |login: &str| {
+            (main && self.on_screen(login)) || self.popouts.with_untracked(|p| p.iter().any(|c| c == login)) || self.pip.with_untracked(|p| p.watched(None) == Some(login))
+        };
+        for ch in news.iter().filter(|c| !shown(&c.login)) {
             crate::notify::live(self, ch);
         }
     }
@@ -638,21 +647,21 @@ pub fn watch_target(me: Option<&Me>, focused: Option<&str>, info: &HashMap<Strin
 /// Stream Together sessions of the channels in a list, read anonymously.
 fn load_collabs(collabs: Signal<HashMap<String, Vec<model::Guest>>>, list: &[Channel]) {
     let ids: Vec<String> = list.iter().map(|c| c.id.clone()).filter(|id| !id.is_empty()).collect();
-    if ids.is_empty() {
-        return;
+    // One request takes 100 channels at most.
+    for ids in ids.chunks(100).map(<[String]>::to_vec) {
+        spawn(async move {
+            let asked = ids.clone();
+            let res = secousse_core::spawn(async move { secousse_core::client().get_collaborations(ids).await }).await;
+            if let Ok(Ok(data)) = res {
+                let found = model::collaborations(&data);
+                // A session that ended is missing from the answer: drop it.
+                collabs.update(|m| {
+                    m.retain(|id, _| !asked.contains(id));
+                    m.extend(found);
+                });
+            }
+        });
     }
-    spawn(async move {
-        let asked = ids.clone();
-        let res = secousse_core::spawn(async move { secousse_core::client().get_collaborations(ids).await }).await;
-        if let Ok(Ok(data)) = res {
-            let found = model::collaborations(&data);
-            // A session that ended is missing from the answer: drop it.
-            collabs.update(|m| {
-                m.retain(|id, _| !asked.contains(id));
-                m.extend(found);
-            });
-        }
-    });
 }
 
 #[cfg(test)]

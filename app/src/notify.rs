@@ -8,7 +8,7 @@ use nsh_core::notifications::{Notification, NotificationPermission};
 use secousse_core::model::Channel;
 
 use crate::i18n::tf;
-use crate::state::Ctx;
+use crate::state::{Ctx, GRID_MAX_TILES};
 use crate::time::parse_iso_ms;
 
 /// A live older than this is no news: the computer slept, the app just opened
@@ -57,6 +57,8 @@ pub fn live(ctx: Ctx, ch: &Channel) {
     let login = ch.login.clone();
     ctx.spawn(async move {
         let taken = show_notification(shown).await;
+        // Blocked in the system's settings since: the menu says it.
+        ctx.notify_refused.set(!taken);
         log::info!("notification: {login} is live{}", if taken { "" } else { ", refused by the system" });
     });
 }
@@ -86,11 +88,18 @@ pub fn listen(ctx: Ctx) {
         loop {
             let press = next_notification_press().await;
             let Some(login) = press.id.strip_prefix(ID) else { continue };
+            let tiles = ctx.channels_now();
+            let tiled = tiles.iter().any(|t| t == login);
+            // In its pop-out already, or in a new one when the grid is full:
+            // the main window must not come over it.
+            if !tiled && (tiles.len() >= GRID_MAX_TILES || ctx.popouts.with_untracked(|p| p.iter().any(|c| c == login))) {
+                crate::popout::open(ctx, login);
+                continue;
+            }
             // A stream can outlive the main window in one of its own.
             ctx.main_open.set(true);
             // Several other streams stay: it joins them.
-            let tiles = ctx.channels_now();
-            if tiles.len() > 1 || tiles.iter().any(|t| t == login) {
+            if tiled || tiles.len() > 1 {
                 ctx.add_to_grid(login);
             } else {
                 ctx.select(Some(login));
