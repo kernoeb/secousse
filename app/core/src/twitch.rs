@@ -43,6 +43,9 @@ pub struct TwitchClient {
     device_id: String,
 }
 
+/// The most pages of 100 followed lives read at once.
+const FOLLOWED_PAGES: usize = 10;
+
 /// Stream Together session of a user, read anonymously. `sharedChatSession` needs a login.
 const COLLAB_FIELDS: &str = r"
     channel {
@@ -328,46 +331,60 @@ impl TwitchClient {
 
     /// Get followed live channels using Helix API (requires authentication)
     pub async fn get_followed_channels(&self, user_id: &str) -> Result<serde_json::Value> {
-        // First get followed streams
-        let url = format!("{HELIX_API_URL}/streams/followed?user_id={user_id}&first=100");
+        // First get followed streams. The most watched come first: a live that
+        // just began is on the last page.
+        let mut streams = Vec::new();
+        let mut cursor = String::new();
+        for _ in 0..FOLLOWED_PAGES {
+            let mut url = format!("{HELIX_API_URL}/streams/followed?user_id={user_id}&first=100");
+            if !cursor.is_empty() {
+                url = format!("{url}&after={}", urlencoding::encode(&cursor));
+            }
 
-        let res = self.client.get(&url).headers(self.helix_headers()).send().await?;
+            let res = self.client.get(&url).headers(self.helix_headers()).send().await?;
 
-        let status = res.status();
-        if !status.is_success() {
-            let body = res.text().await?;
-            return Err(anyhow::anyhow!("Helix API error {status}: {body}"));
+            let status = res.status();
+            if !status.is_success() {
+                let body = res.text().await?;
+                return Err(anyhow::anyhow!("Helix API error {status}: {body}"));
+            }
+
+            let page: serde_json::Value = res.json().await?;
+            streams.extend(page["data"].as_array().into_iter().flatten().cloned());
+            page["pagination"]["cursor"].as_str().unwrap_or_default().clone_into(&mut cursor);
+            if cursor.is_empty() {
+                break;
+            }
         }
-
-        let streams_data: serde_json::Value = res.json().await?;
+        // The pages move while they are read: a stream can be on two.
+        let mut seen = std::collections::HashSet::new();
+        streams.retain(|s| seen.insert(s["user_id"].as_str().map(str::to_owned)));
 
         // Transform Helix response to match GQL format expected by frontend
         let mut edges = Vec::new();
 
-        if let Some(streams) = streams_data.get("data").and_then(|d| d.as_array()) {
-            for stream in streams {
-                let node = serde_json::json!({
-                    "id": stream.get("user_id"),
-                    "login": stream.get("user_login"),
-                    "displayName": stream.get("user_name"),
-                    "profileImageURL": stream.get("thumbnail_url").and_then(|t| t.as_str())
-                        .map_or_default(|t| t.replace("{width}", "70").replace("{height}", "70")),
-                    "stream": {
-                        "id": stream.get("id"),
-                        "title": stream.get("title"),
-                        "viewersCount": stream.get("viewer_count"),
-                        "createdAt": stream.get("started_at"),
-                        "previewImageURL": stream.get("thumbnail_url").and_then(|t| t.as_str())
-                            .map_or_default(|t| t.replace("{width}", "960").replace("{height}", "540")),
-                        "game": {
-                            "id": stream.get("game_id"),
-                            "displayName": stream.get("game_name"),
-                            "name": stream.get("game_name")
-                        }
+        for stream in &streams {
+            let node = serde_json::json!({
+                "id": stream.get("user_id"),
+                "login": stream.get("user_login"),
+                "displayName": stream.get("user_name"),
+                "profileImageURL": stream.get("thumbnail_url").and_then(|t| t.as_str())
+                    .map_or_default(|t| t.replace("{width}", "70").replace("{height}", "70")),
+                "stream": {
+                    "id": stream.get("id"),
+                    "title": stream.get("title"),
+                    "viewersCount": stream.get("viewer_count"),
+                    "createdAt": stream.get("started_at"),
+                    "previewImageURL": stream.get("thumbnail_url").and_then(|t| t.as_str())
+                        .map_or_default(|t| t.replace("{width}", "960").replace("{height}", "540")),
+                    "game": {
+                        "id": stream.get("game_id"),
+                        "displayName": stream.get("game_name"),
+                        "name": stream.get("game_name")
                     }
-                });
-                edges.push(serde_json::json!({ "node": node }));
-            }
+                }
+            });
+            edges.push(serde_json::json!({ "node": node }));
         }
 
         // Now fetch profile images for all users
@@ -375,7 +392,8 @@ impl TwitchClient {
             let user_ids: Vec<String> =
                 edges.iter().filter_map(|e| e.get("node").and_then(|n| n.get("id")).and_then(|id| id.as_str()).map(ToString::to_string)).collect();
 
-            if !user_ids.is_empty() {
+            // Helix takes 100 users at most.
+            for user_ids in user_ids.chunks(100) {
                 let user_query = user_ids.iter().map(|id| format!("id={id}")).collect::<Vec<_>>().join("&");
                 let users_url = format!("{HELIX_API_URL}/users?{user_query}");
 

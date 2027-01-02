@@ -25,6 +25,7 @@ urlencoding = "2.1.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "0.12.0", default-features = false, features = ["svg", "updater"] }
+block2 = "0.6"
 dispatch2 = "0.3.1"
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAudioProcessingSettings", "AVQueuedSampleBufferRendering", "AVSampleBufferAudioRenderer", "AVSampleBufferDisplayLayer", "AVSampleBufferRenderSynchronizer", "AVSampleBufferVideoRenderer", "objc2-core-media", "objc2-quartz-core"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
@@ -33,6 +34,7 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["s
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.12.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
+gio = "0.22.11"
 gst = { package = "gstreamer", version = "0.25.4", features = ["v1_24"] }
 gst-app = { package = "gstreamer-app", version = "0.25.2", features = ["v1_24"] }
 # Linked in: many distributions do not ship it.
@@ -40,6 +42,7 @@ gst-plugin-gtk4 = { version = "0.15.2", features = ["dmabuf", "waylandegl", "x11
 
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows = { version = "0.12.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
+windows-registry = "0.101.0"
 # The version of nsh-platform-windows: they share types.
 windows = { version = "0.62.2", features = [
     "Foundation_Collections", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Devices", "Media_MediaProperties", "Media_Playback", "Security_Cryptography", "Storage_Streams",
@@ -60,7 +63,7 @@ windows = { version = "0.62.2", features = ["Win32_Media_Audio_Endpoints", "Win3
 
 [workspace.lints.rust]
 # Only the files that talk to the system may allow it: `av.rs`, `wmf.rs`
-# and `android.rs` in `src/player/`, and `pin.rs`.
+# and `android.rs` in `src/player/`, `login.rs` and `pin.rs`.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "warn"
 unused_qualifications = "warn"

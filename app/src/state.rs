@@ -40,6 +40,8 @@ pub struct Prefs {
     pub preferred_quality_height: i64,
     /// "system", or a language code.
     pub language: String,
+    /// Tell when a followed channel goes live. Off until the user asks.
+    pub notify_live: bool,
 }
 
 impl Default for Prefs {
@@ -54,6 +56,7 @@ impl Default for Prefs {
             muted: false,
             preferred_quality_height: -1,
             language: "system".to_owned(),
+            notify_live: false,
         }
     }
 }
@@ -108,6 +111,18 @@ pub struct Ctx {
     pub logging_in: Signal<bool>,
     pub followed: Signal<Vec<Channel>>,
     pub followed_loading: Signal<bool>,
+    /// The followed lives already seen: the others are worth a notification.
+    #[cfg(not(target_os = "android"))]
+    seen_lives: Stored<crate::notify::Seen>,
+    /// The system refused the notifications the user just asked for.
+    #[cfg(not(target_os = "android"))]
+    pub notify_refused: Signal<bool>,
+    /// The desktop shows the apps' tray icons. Linux's is asked first.
+    #[cfg(not(target_os = "android"))]
+    pub tray_shows: Signal<bool>,
+    /// Started with the session, without the main window, and not settled yet.
+    #[cfg(not(target_os = "android"))]
+    pub starts_hidden: Signal<bool>,
     pub top: Signal<Vec<Channel>>,
     pub top_loading: Signal<bool>,
     /// The last load of the top streams failed.
@@ -164,6 +179,10 @@ impl Ctx {
         let open = prefs.with_untracked(|p| p.sidebar_open);
         // Saved on every change: the user's actions are the only writers.
         effect(move || prefs.with(save_prefs));
+        #[cfg(not(target_os = "android"))]
+        let hidden = prefs.with_untracked(|p| p.notify_live) && crate::login::maybe_by_session();
+        #[cfg(target_os = "android")]
+        let hidden = false;
         Ctx {
             prefs,
             me: signal(None),
@@ -171,6 +190,14 @@ impl Ctx {
             logging_in: signal(false),
             followed: signal(Vec::new()),
             followed_loading: signal(false),
+            #[cfg(not(target_os = "android"))]
+            seen_lives: stored(crate::notify::Seen::default()),
+            #[cfg(not(target_os = "android"))]
+            notify_refused: signal(false),
+            #[cfg(not(target_os = "android"))]
+            tray_shows: signal(!cfg!(target_os = "linux")),
+            #[cfg(not(target_os = "android"))]
+            starts_hidden: signal(hidden),
             top: signal(Vec::new()),
             top_loading: signal(false),
             top_failed: signal(false),
@@ -188,7 +215,7 @@ impl Ctx {
             popouts: signal(Vec::new()),
             #[cfg(not(target_os = "android"))]
             pip: signal(crate::pip::Pip::default()),
-            main_open: signal(true),
+            main_open: signal(!hidden),
             main_window: stored(None),
             info_retrying: stored(HashSet::new()),
             owner: Owner::current(),
@@ -436,11 +463,14 @@ impl Ctx {
         }
         let (followed, loading, collabs) = (self.followed, self.followed_loading, self.collabs);
         self.spawn(async move {
-            let res = secousse_core::spawn(async move { secousse_core::client().get_followed_channels(&me.id).await }).await;
+            let user = me.id.clone();
+            let res = secousse_core::spawn(async move { secousse_core::client().get_followed_channels(&user).await }).await;
             match res {
                 Ok(Ok(data)) => {
                     let list = model::followed(&data);
                     load_collabs(collabs, &list);
+                    #[cfg(not(target_os = "android"))]
+                    self.tell_new_lives(&me.id, &list);
                     followed.set(list);
                 }
                 // As `useAuth`: a failed load empties the list. A failed refresh keeps it.
@@ -460,6 +490,28 @@ impl Ctx {
             loading.set(false);
             self.pulled.set(false);
         });
+    }
+
+    /// Notifies of the channels that went live since the last list, but for
+    /// those already on screen.
+    #[cfg(not(target_os = "android"))]
+    fn tell_new_lives(self, user: &str, list: &[Channel]) {
+        // Logged out while the list was loading.
+        if !self.me.with_untracked(|me| me.as_ref().is_some_and(|m| m.id == user)) {
+            return;
+        }
+        let news = self.seen_lives.with(|s| s.news(user, list, crate::time::now_ms()));
+        if !self.prefs.with_untracked(|p| p.notify_live) {
+            return;
+        }
+        // The grid is kept without the main window, but shows nothing then.
+        let main = self.main_open.get_untracked();
+        let shown = |login: &str| {
+            (main && self.on_screen(login)) || self.popouts.with_untracked(|p| p.iter().any(|c| c == login)) || self.pip.with_untracked(|p| p.watched(None) == Some(login))
+        };
+        for ch in news.iter().filter(|c| !shown(&c.login)) {
+            crate::notify::live(self, ch);
+        }
     }
 
     /// Reads who the stored login belongs to, then their followed channels.
@@ -592,6 +644,15 @@ impl Ctx {
         self.prefs.with_untracked(|p| p.grid_channels.iter().any(|c| c == login)) || self.popouts.with_untracked(|p| p.iter().any(|c| c == login))
     }
 
+    fn refresh_main(self, tab: Tab) {
+        if tab == Tab::Browse {
+            self.load_top(true);
+        }
+        for ch in self.channels_now() {
+            self.load_info(&ch);
+        }
+    }
+
     /// Starts the work that runs on its own: the first loads, the refreshes.
     pub fn start(self) {
         if let Some(demo) = crate::demo::get() {
@@ -609,14 +670,23 @@ impl Ctx {
             self.load_info(&ch);
         }
         set_interval(REFRESH_EVERY, move || {
-            match self.prefs.with_untracked(|p| p.active_tab) {
-                Tab::Following if self.me.with_untracked(Option::is_some) => self.load_followed(true),
-                Tab::Browse => self.load_top(true),
-                Tab::Following => {}
+            let (tab, notify) = self.prefs.with_untracked(|p| (p.active_tab, p.notify_live));
+            if (tab == Tab::Following || notify) && self.me.with_untracked(Option::is_some) {
+                self.load_followed(true);
             }
-            for ch in self.prefs.with_untracked(|p| p.grid_channels.clone()) {
-                self.load_info(&ch);
+            // The rest shows in the main window only.
+            if self.main_open.get_untracked() {
+                self.refresh_main(tab);
             }
+        });
+        // Opened again, it shows what is live now.
+        let was_open = stored(true);
+        effect(move || {
+            let open = self.main_open.get();
+            if open && !was_open.replace(open) {
+                untracked(|| self.refresh_main(self.prefs.with_untracked(|p| p.active_tab)));
+            }
+            was_open.replace(open);
         });
         set_interval(REFRESH_EVERY, move || self.report_watch());
         // A channel new to the grid gets its info at once.
@@ -687,21 +757,21 @@ pub fn watch_target(me: Option<&Me>, focused: Option<&str>, info: &HashMap<Strin
 /// Stream Together sessions of the channels in a list, read anonymously.
 fn load_collabs(collabs: Signal<HashMap<String, Vec<model::Guest>>>, list: &[Channel]) {
     let ids: Vec<String> = list.iter().map(|c| c.id.clone()).filter(|id| !id.is_empty()).collect();
-    if ids.is_empty() {
-        return;
+    // One request takes 100 channels at most.
+    for ids in ids.chunks(100).map(<[String]>::to_vec) {
+        spawn(async move {
+            let asked = ids.clone();
+            let res = secousse_core::spawn(async move { secousse_core::client().get_collaborations(ids).await }).await;
+            if let Ok(Ok(data)) = res {
+                let found = model::collaborations(&data);
+                // A session that ended is missing from the answer: drop it.
+                collabs.update(|m| {
+                    m.retain(|id, _| !asked.contains(id));
+                    m.extend(found);
+                });
+            }
+        });
     }
-    spawn(async move {
-        let asked = ids.clone();
-        let res = secousse_core::spawn(async move { secousse_core::client().get_collaborations(ids).await }).await;
-        if let Ok(Ok(data)) = res {
-            let found = model::collaborations(&data);
-            // A session that ended is missing from the answer: drop it.
-            collabs.update(|m| {
-                m.retain(|id, _| !asked.contains(id));
-                m.extend(found);
-            });
-        }
-    });
 }
 
 #[cfg(test)]

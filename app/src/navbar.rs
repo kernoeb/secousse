@@ -429,6 +429,7 @@ fn account_menu(ctx: Ctx, me: model::Me) -> View {
                         .px(px(12.0))
                         .py(px(6.0)),
                 )
+                .child(notify_item(ctx))
                 .child(
                     view()
                         .test_id("logout")
@@ -448,6 +449,75 @@ fn account_menu(ctx: Ctx, me: model::Me) -> View {
                 ))
         })
     }))
+}
+
+/// Android stops an app nobody sees: it would notify of nothing there.
+#[cfg(target_os = "android")]
+fn notify_item(_: Ctx) -> View {
+    view()
+}
+
+/// The switch of the notifications, and why it stays off when it does.
+#[cfg(not(target_os = "android"))]
+fn notify_item(ctx: Ctx) -> View {
+    let on = move || ctx.prefs.with(|p| p.notify_live);
+    let item = view()
+        .test_id("notify-live")
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(12.0))
+        .py(px(6.0))
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.bg(c(HOVER)))
+        .on_press(move || crate::notify::toggle(ctx))
+        .child(lucide(Lucide::Bell, 14.0, MUTED))
+        .child(tl("notify.setting", 14.0, FG).flex_1())
+        .child(dynamic(move || on().then(|| lucide(Lucide::Check, 14.0, TWITCH).test_id("notify-on"))));
+    let note = |key: &'static str| view().w(px(220.0)).px(px(12.0)).pb(px(6.0)).child(tl(key, 12.0, MUTED));
+    view()
+        .child(item)
+        .child(dynamic(move || ctx.notify_refused.get().then(|| note("notify.refused"))))
+        .child(dynamic(move || crate::background::on(ctx).then(|| note("notify.background"))))
+        .child(login_item(ctx, note))
+}
+
+/// Opens the app with the session: for the notifications, so shown with them,
+/// or while it is on.
+#[cfg(not(target_os = "android"))]
+fn login_item(ctx: Ctx, note: impl Fn(&'static str) -> View + Copy + 'static) -> View {
+    use nsh_core::element::desktop::launch_at_login;
+
+    let (on, refused) = (signal(false), signal(false));
+    // The user may have changed it in the system's settings.
+    spawn(async move { on.set(launch_at_login().await) });
+    let toggle = move || {
+        let want = !on.get_untracked();
+        spawn(async move {
+            let now = crate::login::set(want).await;
+            on.set(now);
+            refused.set(now != want);
+        });
+    };
+    let shown = computed(move || on.get() || ctx.prefs.with(|p| p.notify_live));
+    view().child(dynamic(move || {
+        shown.get().then(|| {
+            view()
+                .test_id("launch-at-login")
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.bg(c(HOVER)))
+                .on_press(toggle)
+                .child(lucide(Lucide::Power, 14.0, MUTED))
+                .child(tl("login.launch", 14.0, FG).flex_1())
+                .child(dynamic(move || on.get().then(|| lucide(Lucide::Check, 14.0, TWITCH))))
+        })
+    }))
+    .child(dynamic(move || refused.get().then(|| note("login.refused"))))
 }
 
 fn language_menu(ctx: Ctx) -> View {
