@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use nsh_core::JsonValue;
 use nsh_core::prelude::*;
@@ -28,6 +29,8 @@ const VOD_START_MARGIN: f64 = 30.0;
 const LIVE_SNAP: f64 = 15.0;
 /// A seek goes no closer to the end of a past broadcast.
 const END_MARGIN: f64 = 5.0;
+/// How often a past broadcast that plays saves its place.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
 /// What the arrows and the small buttons skip, seconds.
 const SKIP: f64 = 10.0;
 
@@ -70,6 +73,8 @@ pub struct Rewind {
     /// It was played to its end.
     finished: Signal<bool>,
     failed: Signal<Option<Failure>>,
+    /// When its place was last saved, and the place. None until it plays.
+    saved: Stored<Option<(Instant, f64)>>,
     session: Signal<Option<Session>>,
     /// Waiting for the VOD's token.
     entering: Signal<bool>,
@@ -168,7 +173,7 @@ impl Rewind {
     fn new(ctx: Ctx, popout: bool, channel: &str, idle: Idle, recorded: Option<Recorded>) -> Rewind {
         static IDS: AtomicU64 = AtomicU64::new(0);
         let now = signal(crate::time::now_ms());
-        set_interval(std::time::Duration::from_secs(1), move || now.set(crate::time::now_ms()));
+        set_interval(Duration::from_secs(1), move || now.set(crate::time::now_ms()));
         let rw = Rewind {
             ctx,
             id: IDS.fetch_add(1, Ordering::Relaxed),
@@ -176,6 +181,7 @@ impl Rewind {
             popout,
             finished: signal(false),
             failed: signal(None),
+            saved: stored(None),
             session: signal(None),
             entering: signal(false),
             position: signal(recorded.as_ref().map_or(0.0, |r| r.from)),
@@ -220,6 +226,19 @@ impl Rewind {
 
     fn is_video(self) -> bool {
         self.recorded.with(|r| r.is_some())
+    }
+
+    /// Saves the place of a past broadcast that played, if it moved.
+    fn save_place(self) {
+        let Some((_, before)) = self.saved.get() else { return };
+        let at = if self.finished.get_untracked() { self.edge.get_untracked() } else { self.position.get_untracked() };
+        let Some(id) = self.recorded.with(|r| r.as_ref().map(|r| r.video.id.clone())) else { return };
+        self.saved.replace(Some((Instant::now(), at)));
+        #[allow(clippy::float_cmp, reason = "the same number, not a computed one")]
+        if at != before {
+            self.ctx.history.update(|h| h.watched(&id, at));
+            self.ctx.history.with_untracked(crate::history::History::save);
+        }
     }
 
     pub fn failure(self) -> Option<Failure> {
@@ -409,6 +428,18 @@ impl Rewind {
                 self.started.set(is("started"));
                 if self.is_video() && is("finished") && !self.finished.get_untracked() {
                     self.finished.set(true);
+                    self.save_place();
+                }
+                if self.is_video() && is("started") {
+                    match self.saved.get() {
+                        // Its first pictures: none of it is saved yet.
+                        None => {
+                            self.saved.replace(Some((Instant::now(), f64::NAN)));
+                            self.save_place();
+                        }
+                        Some((when, _)) if when.elapsed() >= SAVE_EVERY => self.save_place(),
+                        Some(_) => {}
+                    }
                 }
             }
             "vodError" => {
@@ -459,6 +490,12 @@ pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle, recorded: Option<
     }
     if let Some(id) = video {
         keep_place(rw, key, id);
+        // When it is left or changes window, and when the app quits.
+        cleanup(move || rw.save_place());
+        nsh_core::element::desktop::on_app_quit(move || {
+            rw.save_place();
+            async {}
+        });
     }
     tell_chat(ctx, slot, channel, rw);
     match slot {
@@ -546,7 +583,7 @@ fn test_seeks(rw: Rewind) {
         let Some((secs, what)) = step.split_once(':') else { continue };
         let Ok(secs) = secs.trim().parse::<f64>() else { continue };
         let what = what.trim().to_owned();
-        set_timeout(std::time::Duration::from_secs_f64(secs), move || {
+        set_timeout(Duration::from_secs_f64(secs), move || {
             log::info!("test: seek {what}");
             match what.parse::<f64>() {
                 Ok(delta) => rw.skip(delta),

@@ -64,4 +64,60 @@ test("plays a past broadcast of an offline channel", async () => {
   await app.waitFor("id:vod-0", { timeout: 15000 });
   expect(app.count(`id:video-${CHANNEL}`)).toBe(0);
   expect(app.texts().some(isReplay)).toBe(false);
+
+  // Watched for a while, for the next test.
+  await app.press("id:vod-0");
+  await app.waitUntil(() => props()?.rewind?.at === 0, { timeout: 15000 });
+  await emit({ position: 500, edge: 1000, started: true });
+}, 90000);
+
+// The app starts again, with what the test above left on disk.
+test("goes on from where a past broadcast was left", async () => {
+  const app = await open(".", { width: 1440, height: 900, platform: "macos" });
+  await app.waitFor("id:vod-0", { timeout: 20000 });
+  const length = (app.texts().find((t: string) => /^\d+:\d\d:\d\d$/.test(t)) ?? "").split(":").reduce((s: number, n: string) => s * 60 + Number(n), 0);
+  expect(length).toBeGreaterThan(600);
+
+  const props = () => app.nativeProps(`id:video-${CHANNEL}`)?.props as { rewind: { at: number; seq: number } | null } | undefined;
+  const emit = (data: object) => app.nativeEvent(`id:video-${CHANNEL}`, "vod", { seq: props()?.rewind?.seq, edge: length, started: true, ...data });
+  const playsFrom = (at: number) => app.waitUntil(() => props()?.rewind?.at === at, { timeout: 15000 });
+  const leave = async () => {
+    await app.hover(`id:player-${CHANNEL}`);
+    await app.press("id:leave-video");
+    await app.waitFor("id:vod-0", { timeout: 15000 });
+  };
+
+  // Only the one watched has a bar.
+  await app.waitFor("id:vod-watched-0");
+  expect(app.count("id:vod-watched-1")).toBe(0);
+  await app.screenshot("shots/videos-watched.png").catch(() => {});
+  await app.press("id:vod-0");
+  await playsFrom(500);
+
+  // Left further on, less than the time between two saves later.
+  await emit({ position: 510 });
+  await emit({ position: 520 });
+  await leave();
+  await app.press("id:vod-0");
+  await playsFrom(520);
+
+  // Picked while it plays, it plays on.
+  const seq = props()?.rewind?.seq;
+  await app.press("id:videos");
+  await app.waitFor("id:vod-0", { timeout: 15000 });
+  await app.press("id:vod-0");
+  await app.waitUntil(() => app.count("id:vod-0") === 0, { timeout: 5000 });
+  expect(props()?.rewind?.seq).toBe(seq);
+
+  // Left almost at its end, it starts again, and its bar is still there.
+  await emit({ position: length - 20 });
+  await leave();
+  await app.waitFor("id:vod-watched-0");
+  await app.press("id:vod-0");
+  await playsFrom(0);
+
+  // Left at its start, it was not watched.
+  await emit({ position: 2 });
+  await leave();
+  expect(app.count("id:vod-watched-0")).toBe(0);
 }, 90000);

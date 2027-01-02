@@ -89,6 +89,10 @@ fn row(ctx: Ctx, popout: bool, login: &str, at: usize, v: Video, picked: Rc<dyn 
         let id = v.id.clone();
         computed(move || ctx.recorded.with(|r| r.get(&key).is_some_and(|r| r.video.id == id)))
     };
+    let watched = {
+        let (id, length) = (v.id.clone(), v.length);
+        computed(move || ctx.history.with(|h| h.progress(&id, length)))
+    };
     let (started, seen) = (v.started_at.clone(), v.views);
     let thumbnail = view()
         .w(px(THUMB_W))
@@ -98,7 +102,20 @@ fn row(ctx: Ctx, popout: bool, login: &str, at: usize, v: Video, picked: Rc<dyn 
         .overflow_hidden()
         .bg(c(BASE))
         .child((!v.preview.is_empty()).then(|| image(v.preview.clone()).w_full().h_full()))
-        .child(view().absolute().right(px(4.0)).bottom(px(4.0)).px(px(4.0)).py(px(1.0)).rounded(px(3.0)).bg(ca(0, 0.8)).child(label(hms(v.length), 11.0, WHITE)));
+        .child(view().absolute().right(px(4.0)).bottom(px(4.0)).px(px(4.0)).py(px(1.0)).rounded(px(3.0)).bg(ca(0, 0.8)).child(label(hms(v.length), 11.0, WHITE)))
+        .child(dynamic(move || {
+            watched.get().map(|f| {
+                view()
+                    .test_id(&format!("vod-watched-{at}"))
+                    .absolute()
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .h(px(3.0))
+                    .bg(ca(WHITE, 0.4))
+                    .child(view().h_full().w(px(f * THUMB_W)).bg(c(TWITCH)))
+            })
+        }));
     let words = view()
         .flex_1()
         .min_w(px(0.0))
@@ -125,7 +142,7 @@ fn row(ctx: Ctx, popout: bool, login: &str, at: usize, v: Video, picked: Rc<dyn 
             let (picked, login, v) = (picked.clone(), login.clone(), v.clone());
             batch(|| {
                 picked();
-                ctx.play_video(popout, &login, v, 0.0);
+                ctx.pick_video(popout, &login, v);
             });
         })
         .child(thumbnail)

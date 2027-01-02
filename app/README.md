@@ -65,7 +65,7 @@ The UI tests (`*.test.tsx`) open the real app, which reads and saves its prefere
 SECOUSSE_DATA_DIR=/tmp/secousse-test nsh test --target macos --release chat.test.tsx
 ```
 
-`SECOUSSE_DATA_DIR` replaces the data folder (`prefs.json`, `device_id`) and also keeps the app away from the keychain: it starts logged out and a login is not saved. `nsh test` passes the variable on to the app, headless or with `--target`.
+`SECOUSSE_DATA_DIR` replaces the data folder (`prefs.json`, `watched.json`, `device_id`) and also keeps the app away from the keychain: it starts logged out and a login is not saved. `nsh test` passes the variable on to the app, headless or with `--target`.
 
 A `demo.json` in that folder starts the app in demo mode, as in the README's pictures: a made-up account, with the channels, videos and chat of the file. `src/demo.rs` describes its fields.
 

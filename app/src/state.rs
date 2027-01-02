@@ -8,6 +8,8 @@ use nsh_core::prelude::*;
 use secousse_core::model::{self, Channel, Me, Video};
 use serde::{Deserialize, Serialize};
 
+use crate::history::History;
+
 pub const GRID_MAX_TILES: usize = 4;
 /// How often the lists and the stream info refresh, as in the Tauri app.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
@@ -124,6 +126,8 @@ pub struct Ctx {
     /// The past broadcasts that play, by the same key. Not kept after a
     /// restart: the channel is then back to its live.
     pub recorded: Signal<HashMap<(bool, String), Recorded>>,
+    /// How far the past broadcasts were watched.
+    pub history: Signal<History>,
     /// Stream Together guests by channel id, for the lists.
     pub collabs: Signal<HashMap<String, Vec<model::Guest>>>,
     pub fullscreen: Signal<bool>,
@@ -176,6 +180,7 @@ impl Ctx {
             info: signal(HashMap::new()),
             replays: signal(HashMap::new()),
             recorded: signal(HashMap::new()),
+            history: signal(History::load()),
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
             mini: signal(false),
@@ -242,24 +247,30 @@ impl Ctx {
         }
     }
 
-    /// Plays a past broadcast of `login` in its tile, or in its pop-out.
-    pub fn play_video(self, popout: bool, login: &str, video: Video, from: f64) {
-        let key = (popout, login.to_owned());
-        let now = Recorded { video, from };
-        // The same one plays on, unless it is over.
-        if self.recorded.with_untracked(|r| r.get(&key) == Some(&now)) {
-            crate::seekbar::play_again(login, &now.video.id);
+    /// A past broadcast of `login` was picked in the list: it goes on from
+    /// where it was left. The one on screen plays on, unless it is over.
+    pub fn pick_video(self, popout: bool, login: &str, video: Video) {
+        let same = self.recorded.with_untracked(|r| r.get(&(popout, login.to_owned())).is_some_and(|r| r.video.id == video.id));
+        if same {
+            crate::seekbar::play_again(login, &video.id);
         } else {
-            crate::seekbar::forget_place(&key);
-            self.recorded.update(|r| {
-                r.insert(key, now);
-            });
+            let from = self.history.with_untracked(|h| h.resume(&video.id, video.length));
+            self.play_video(popout, login, video, from);
         }
         // Closed in the small window, its tile waits for a click: this is one.
         #[cfg(not(target_os = "android"))]
         if !popout && self.pip.with_untracked(|p| p.waits(login)) {
             self.pip.update(|p| p.forget(login));
         }
+    }
+
+    /// Plays a past broadcast of `login` in its tile, or in its pop-out.
+    pub fn play_video(self, popout: bool, login: &str, video: Video, from: f64) {
+        let key = (popout, login.to_owned());
+        crate::seekbar::forget_place(&key);
+        self.recorded.update(|r| {
+            r.insert(key, Recorded { video, from });
+        });
     }
 
     /// Back to the channel's live, or to its offline page.

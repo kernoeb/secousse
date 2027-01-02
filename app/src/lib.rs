@@ -14,6 +14,7 @@ mod demux;
 #[cfg(target_os = "android")]
 mod emote_view;
 mod grid;
+mod history;
 mod i18n;
 mod info;
 pub mod logging;
