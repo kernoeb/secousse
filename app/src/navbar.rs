@@ -429,6 +429,7 @@ fn account_menu(ctx: Ctx, me: model::Me) -> View {
                         .px(px(12.0))
                         .py(px(6.0)),
                 )
+                .child(notify_item(ctx))
                 .child(
                     view()
                         .test_id("logout")
@@ -447,6 +448,34 @@ fn account_menu(ctx: Ctx, me: model::Me) -> View {
                         .child(tl("nav.logout", 14.0, FG)),
                 ))
         })
+    }))
+}
+
+/// Android stops an app nobody sees: it would notify of nothing there.
+#[cfg(target_os = "android")]
+fn notify_item(_: Ctx) -> View {
+    view()
+}
+
+/// The switch of the notifications, and why it stays off when it does.
+#[cfg(not(target_os = "android"))]
+fn notify_item(ctx: Ctx) -> View {
+    let on = move || ctx.prefs.with(|p| p.notify_live);
+    let item = view()
+        .test_id("notify-live")
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(12.0))
+        .py(px(6.0))
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.bg(c(HOVER)))
+        .on_press(move || crate::notify::toggle(ctx))
+        .child(lucide(Lucide::Bell, 14.0, MUTED))
+        .child(tl("notify.setting", 14.0, FG).flex_1())
+        .child(dynamic(move || on().then(|| lucide(Lucide::Check, 14.0, TWITCH).test_id("notify-on"))));
+    view().child(item).child(dynamic(move || {
+        ctx.notify_refused.get().then(|| view().w(px(220.0)).px(px(12.0)).pb(px(6.0)).child(tl("notify.refused", 12.0, MUTED)))
     }))
 }
 

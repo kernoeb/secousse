@@ -38,6 +38,8 @@ pub struct Prefs {
     pub preferred_quality_height: i64,
     /// "system", or a language code.
     pub language: String,
+    /// Tell when a followed channel goes live. Off until the user asks.
+    pub notify_live: bool,
 }
 
 impl Default for Prefs {
@@ -52,6 +54,7 @@ impl Default for Prefs {
             muted: false,
             preferred_quality_height: -1,
             language: "system".to_owned(),
+            notify_live: false,
         }
     }
 }
@@ -98,6 +101,12 @@ pub struct Ctx {
     pub logging_in: Signal<bool>,
     pub followed: Signal<Vec<Channel>>,
     pub followed_loading: Signal<bool>,
+    /// The followed lives already seen: the others are worth a notification.
+    #[cfg(not(target_os = "android"))]
+    seen_lives: Stored<crate::notify::Seen>,
+    /// The system refused the notifications the user just asked for.
+    #[cfg(not(target_os = "android"))]
+    pub notify_refused: Signal<bool>,
     pub top: Signal<Vec<Channel>>,
     pub top_loading: Signal<bool>,
     /// The last load of the top streams failed.
@@ -156,6 +165,10 @@ impl Ctx {
             logging_in: signal(false),
             followed: signal(Vec::new()),
             followed_loading: signal(false),
+            #[cfg(not(target_os = "android"))]
+            seen_lives: stored(crate::notify::Seen::default()),
+            #[cfg(not(target_os = "android"))]
+            notify_refused: signal(false),
             top: signal(Vec::new()),
             top_loading: signal(false),
             top_failed: signal(false),
@@ -357,11 +370,14 @@ impl Ctx {
         }
         let (followed, loading, collabs) = (self.followed, self.followed_loading, self.collabs);
         self.spawn(async move {
-            let res = secousse_core::spawn(async move { secousse_core::client().get_followed_channels(&me.id).await }).await;
+            let user = me.id.clone();
+            let res = secousse_core::spawn(async move { secousse_core::client().get_followed_channels(&user).await }).await;
             match res {
                 Ok(Ok(data)) => {
                     let list = model::followed(&data);
                     load_collabs(collabs, &list);
+                    #[cfg(not(target_os = "android"))]
+                    self.tell_new_lives(&me.id, &list);
                     followed.set(list);
                 }
                 // As `useAuth`: a failed load empties the list. A failed refresh keeps it.
@@ -381,6 +397,19 @@ impl Ctx {
             loading.set(false);
             self.pulled.set(false);
         });
+    }
+
+    /// Notifies of the channels that went live since the last list, but for
+    /// those already on screen.
+    #[cfg(not(target_os = "android"))]
+    fn tell_new_lives(self, user: &str, list: &[Channel]) {
+        let news = self.seen_lives.with(|s| s.news(user, list, crate::time::now_ms()));
+        if !self.prefs.with_untracked(|p| p.notify_live) {
+            return;
+        }
+        for ch in news.iter().filter(|c| !self.on_screen(&c.login)) {
+            crate::notify::live(self, ch);
+        }
     }
 
     /// Reads who the stored login belongs to, then their followed channels.
@@ -531,10 +560,12 @@ impl Ctx {
             self.load_info(&ch);
         }
         set_interval(REFRESH_EVERY, move || {
-            match self.prefs.with_untracked(|p| p.active_tab) {
-                Tab::Following if self.me.with_untracked(Option::is_some) => self.load_followed(true),
-                Tab::Browse => self.load_top(true),
-                Tab::Following => {}
+            let (tab, notify) = self.prefs.with_untracked(|p| (p.active_tab, p.notify_live));
+            if (tab == Tab::Following || notify) && self.me.with_untracked(Option::is_some) {
+                self.load_followed(true);
+            }
+            if tab == Tab::Browse {
+                self.load_top(true);
             }
             for ch in self.prefs.with_untracked(|p| p.grid_channels.clone()) {
                 self.load_info(&ch);

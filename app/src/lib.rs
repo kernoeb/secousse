@@ -20,6 +20,8 @@ pub mod logging;
 mod menu;
 mod mp4;
 mod navbar;
+#[cfg(not(target_os = "android"))]
+mod notify;
 #[cfg(windows)]
 mod pin;
 #[cfg(target_os = "android")]
@@ -109,6 +111,7 @@ pub fn App() -> impl IntoElement {
         menu::install();
     }
     update::start();
+    notify::listen(ctx);
     let hub = chat::Hub::new(ctx);
     let full = ctx.fullscreen;
     let content = move || {
