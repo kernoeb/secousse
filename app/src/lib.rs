@@ -19,6 +19,8 @@ mod grid;
 mod i18n;
 mod info;
 pub mod logging;
+#[cfg(not(target_os = "android"))]
+mod login;
 mod menu;
 mod mp4;
 mod navbar;

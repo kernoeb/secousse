@@ -110,6 +110,9 @@ pub struct Ctx {
     /// The desktop shows the apps' tray icons. Linux's is asked first.
     #[cfg(not(target_os = "android"))]
     pub tray_shows: Signal<bool>,
+    /// Started with the session, without the main window, and not settled yet.
+    #[cfg(not(target_os = "android"))]
+    pub starts_hidden: Signal<bool>,
     pub top: Signal<Vec<Channel>>,
     pub top_loading: Signal<bool>,
     /// The last load of the top streams failed.
@@ -161,6 +164,10 @@ impl Ctx {
         let open = prefs.with_untracked(|p| p.sidebar_open);
         // Saved on every change: the user's actions are the only writers.
         effect(move || prefs.with(save_prefs));
+        #[cfg(not(target_os = "android"))]
+        let hidden = prefs.with_untracked(|p| p.notify_live) && crate::login::maybe_by_session();
+        #[cfg(target_os = "android")]
+        let hidden = false;
         Ctx {
             prefs,
             me: signal(None),
@@ -174,6 +181,8 @@ impl Ctx {
             notify_refused: signal(false),
             #[cfg(not(target_os = "android"))]
             tray_shows: signal(!cfg!(target_os = "linux")),
+            #[cfg(not(target_os = "android"))]
+            starts_hidden: signal(hidden),
             top: signal(Vec::new()),
             top_loading: signal(false),
             top_failed: signal(false),
@@ -189,7 +198,7 @@ impl Ctx {
             popouts: signal(Vec::new()),
             #[cfg(not(target_os = "android"))]
             pip: signal(crate::pip::Pip::default()),
-            main_open: signal(true),
+            main_open: signal(!hidden),
             main_window: stored(None),
             info_retrying: stored(HashSet::new()),
             owner: Owner::current(),

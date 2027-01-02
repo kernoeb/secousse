@@ -486,7 +486,7 @@ fn notify_item(ctx: Ctx) -> View {
 /// or while it is on.
 #[cfg(not(target_os = "android"))]
 fn login_item(ctx: Ctx, note: impl Fn(&'static str) -> View + Copy + 'static) -> View {
-    use nsh_core::element::desktop::{launch_at_login, set_launch_at_login};
+    use nsh_core::element::desktop::launch_at_login;
 
     let (on, refused) = (signal(false), signal(false));
     // The user may have changed it in the system's settings.
@@ -494,10 +494,7 @@ fn login_item(ctx: Ctx, note: impl Fn(&'static str) -> View + Copy + 'static) ->
     let toggle = move || {
         let want = !on.get_untracked();
         spawn(async move {
-            if let Err(e) = set_launch_at_login(want).await {
-                log::warn!("launch at login: {e}");
-            }
-            let now = launch_at_login().await;
+            let now = crate::login::set(want).await;
             on.set(now);
             refused.set(now != want);
         });
