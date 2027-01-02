@@ -13,6 +13,7 @@ use crate::widgets::{avatar, icon, lucide, play_or_add, tip_fn};
 const HEART: u32 = 0xef_44_44;
 
 pub fn info(ctx: Ctx) -> View {
+    let buttons = element_ref();
     view()
         .flex_none()
         .flex_row()
@@ -63,28 +64,6 @@ pub fn info(ctx: Ctx) -> View {
             line = line
                 .child(label("•", 14.0, MUTED).opacity(0.5))
                 .child(label(game, 14.0, TWITCH).font_weight(FontWeight::SEMIBOLD).cursor(Cursor::Pointer).hover(Styled::underline));
-            let right = view()
-                .items_end()
-                .gap(px(12.0))
-                .child(follow(ctx, ch.as_ref().map(|c| c.id.clone())))
-                .child(stream.map(|s| {
-                    let started = crate::time::parse_iso_ms(&s.started_at);
-                    let viewers = s.viewers;
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(16.0))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(lucide(Lucide::Video, 16.0, LIVE))
-                                .child(text(move || compact(viewers)).text_size(px(14.0)).text_color(c(LIVE)).font_weight(FontWeight::SEMIBOLD)),
-                        )
-                        .child(started.map(uptime))
-                }))
-                .child(video.map(|v| text(move || format!("{} • {}", day(&v.started_at), views(v.views))).text_size(px(14.0)).text_color(c(MUTED))));
             view()
                 .flex_1()
                 .flex_row()
@@ -92,16 +71,59 @@ pub fn info(ctx: Ctx) -> View {
                 .gap(px(16.0))
                 .child(pic)
                 .child(view().flex_1().min_w(px(0.0)).child(label(title, 18.0, FG).font_weight(FontWeight::BOLD).truncate().select_text()).child(line))
-                .child(right)
         }))
-        .child(videos_button(ctx))
+        .child(
+            view()
+                .flex_none()
+                .items_end()
+                .gap(px(12.0))
+                .child(
+                    view()
+                        .element_ref(&buttons)
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(videos_button(ctx, buttons))
+                        .child(dynamic(move || {
+                            let login = ctx.focused()?;
+                            Some(follow(ctx, ctx.info.with(|i| i.get(&login).map(|c| c.id.clone()))))
+                        })),
+                )
+                .child(dynamic(move || figures(ctx))),
+        )
 }
 
-/// Opens the list of the channel's past broadcasts. Out of the block above,
-/// which each refresh of the info draws again.
-fn videos_button(ctx: Ctx) -> View {
+/// Under the buttons: the viewers and the uptime of a live, the date and the
+/// views of a past broadcast.
+fn figures(ctx: Ctx) -> Option<View> {
+    let login = ctx.focused()?;
+    if let Some(v) = ctx.recorded.with(|r| r.get(&(false, login.clone())).map(|r| r.video.clone())) {
+        return Some(view().child(text(move || format!("{} • {}", day(&v.started_at), views(v.views))).text_size(px(14.0)).text_color(c(MUTED))));
+    }
+    let s = ctx.info.with(|i| i.get(&login).and_then(|c| c.stream.clone()))?;
+    let viewers = s.viewers;
+    Some(
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(16.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(lucide(Lucide::Video, 16.0, LIVE))
+                    .child(text(move || compact(viewers)).text_size(px(14.0)).text_color(c(LIVE)).font_weight(FontWeight::SEMIBOLD)),
+            )
+            .child(crate::time::parse_iso_ms(&s.started_at).map(uptime)),
+    )
+}
+
+/// Opens the list of the channel's past broadcasts. Not in a `dynamic`:
+/// each refresh of the info would close the list. The list ends on the right
+/// edge of `anchor`, the row of buttons.
+fn videos_button(ctx: Ctx, anchor: ElementRef) -> View {
     let open = signal(false);
-    let anchor = element_ref();
     let channel = computed(move || ctx.focused());
     // Another channel's list is another list.
     effect(move || {
@@ -112,20 +134,13 @@ fn videos_button(ctx: Ctx) -> View {
     });
     let button = view()
         .test_id("videos")
-        .element_ref(&anchor)
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .px(px(16.0))
-        .py(px(6.0))
+        .p(px(6.0))
         .rounded(px(6.0))
-        .bg(c(ELEVATED))
         .cursor(Cursor::Pointer)
         .hover(|s| s.bg(c(HOVER)))
         .tooltip(tip_fn(|| t("videos.title")))
         .on_press(move || open.update(|o| *o = !*o))
-        .child(lucide(Lucide::ListVideo, 16.0, WHITE))
-        .child(text(|| t("videos.button")).text_size(px(14.0)).text_color(c(WHITE)).font_weight(FontWeight::BOLD));
+        .child(lucide(Lucide::ListVideo, 18.0, MUTED));
     view().flex_none().child(button).child(dynamic(move || {
         let login = channel.get().filter(|_| open.get())?;
         Some(
