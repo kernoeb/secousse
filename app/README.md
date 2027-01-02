@@ -29,6 +29,8 @@ A button of the player (macOS and Windows) sends the stream to a small window th
 
 A push whose commit message holds `[package]` builds the macOS `.dmg`, the Windows installer and the Linux `.deb` on GitHub (`[macos]`: the `.dmg` alone, `[linux]`: the `.deb` alone). They stay on the run's page for 90 days and are not released. The workflow only runs when the push changes `app/` or the workflow itself.
 
+The update from the Tauri app has its own workflow, `migrate.yml`. It runs when a file of that update changes. Run it by hand after any other change that could break it, such as the packaging.
+
 ## Releases
 
 A `v1.2.3` tag builds version 1.2.3 and puts it in a **draft** release (`.github/workflows/release.yml`). First set `version` in `app/nsh.json`, the only place that holds it, and commit: the workflow refuses a tag that differs from it. It must also be above the last Tauri one. Publishing the draft by hand is what updates people:
