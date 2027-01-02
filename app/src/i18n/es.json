@@ -44,6 +44,7 @@
   "chat.title": "Chat del directo",
   "chat.replay": "Repetición del chat",
   "chat.replayPlaceholder": "Vuelve al directo para enviar un mensaje",
+  "chat.replayOffline": "El canal está desconectado",
   "chat.send": "Enviar",
   "chat.open": "Abrir chat",
   "chat.close": "Cerrar chat",
@@ -79,5 +80,14 @@
   "player.pipClose": "Cerrar",
   "player.pipPlaying": "Reproduciendo en modo PiP",
   "popout.toggleChat": "Mostrar u ocultar el chat",
-  "popout.alwaysOnTop": "Siempre visible"
+  "popout.alwaysOnTop": "Siempre visible",
+  "videos.title": "Retransmisiones anteriores",
+  "videos.badge": "VOD",
+  "videos.leave": "Salir del VOD",
+  "videos.empty": "Este canal no tiene ningún VOD.",
+  "videos.failed": "No se pueden cargar los VOD.",
+  "videos.failedPlay": "No se puede cargar este VOD.",
+  "videos.refused": "Este VOD es solo para suscriptores o ya no existe.",
+  "views_one": "{count} visualización",
+  "views_other": "{count} visualizaciones"
 }

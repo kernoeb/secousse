@@ -34,6 +34,7 @@ The OAuth token lives in the Keychain (through `/usr/bin/security`: an entry of 
 - **Formats:** segments are MPEG-TS or fMP4, depending on the channel.
 - **Pre-roll ads:** requests without a known `device_id` get one, so it is kept on disk.
 - **Rewind:** `stream.archiveVideo { id }` is the VOD recorded during the live. Subscriber-only VODs are refused.
+- **Past broadcasts:** `user.videos(type: ARCHIVE)` lists them without a login. Nothing in the list says that a VOD is for subscribers: usher answers 403 when it is played. They play through the rewind code (`Ctx::recorded`, `player/vod.rs`).
 - **Chat of a rewound stream:** `video.comments(contentOffsetSeconds:)` gives the VOD's chat, seconds after it was written, without a login. Page by offset: the cursor can be refused (`failed integrity check`). A position past the VOD's end is a `service error`. It has no reply links and no `/me`.
 - **Your own messages never come back on IRC.** Twitch answers with a `USERSTATE`, or a `NOTICE` when it refuses the message. The app pairs it with what was sent (`pending_echo`).
 - **An anonymous connection (`justinfan`) reads but cannot send:** Twitch drops its messages without a word, so the chat reconnects after a login.

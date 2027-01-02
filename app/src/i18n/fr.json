@@ -44,6 +44,7 @@
   "chat.title": "Chat du stream",
   "chat.replay": "Rediffusion du chat",
   "chat.replayPlaceholder": "Revenez au direct pour envoyer un message",
+  "chat.replayOffline": "La chaîne est hors ligne",
   "chat.send": "Envoyer",
   "chat.open": "Ouvrir le chat",
   "chat.close": "Fermer le chat",
@@ -79,5 +80,14 @@
   "player.pipClose": "Fermer",
   "player.pipPlaying": "Mode PiP en cours",
   "popout.toggleChat": "Afficher ou masquer le chat",
-  "popout.alwaysOnTop": "Toujours au premier plan"
+  "popout.alwaysOnTop": "Toujours au premier plan",
+  "videos.title": "Rediffusions",
+  "videos.badge": "VOD",
+  "videos.leave": "Quitter la VOD",
+  "videos.empty": "Cette chaîne n'a aucune VOD.",
+  "videos.failed": "Impossible de charger les VOD.",
+  "videos.failedPlay": "Impossible de charger cette VOD.",
+  "videos.refused": "Cette VOD est réservée aux abonnés ou n'existe plus.",
+  "views_one": "{count} vue",
+  "views_other": "{count} vues"
 }

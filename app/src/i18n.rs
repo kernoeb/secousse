@@ -120,13 +120,28 @@ fn compact_in(lang: Lang, n: u64) -> String {
 
 /// "4.8K viewers", "4,8 k spectateurs".
 pub fn viewers(n: u64) -> String {
+    counted("viewers_one", "viewers_other", n)
+}
+
+/// "132.9K views".
+pub fn views(n: u64) -> String {
+    counted("views_one", "views_other", n)
+}
+
+fn counted(one_key: &str, other_key: &str, n: u64) -> String {
     let lang = lang();
     // French counts 0 and 1 as singular; English and Spanish only 1.
     let one = match lang {
         Lang::Fr => n < 2,
         Lang::En | Lang::Es => n == 1,
     };
-    tf(if one { "viewers_one" } else { "viewers_other" }, &[("count", &compact_in(lang, n))])
+    tf(if one { one_key } else { other_key }, &[("count", &compact_in(lang, n))])
+}
+
+/// The day of an ISO 8601 date, here: "Dec 31, 2026", "31/12/2026".
+pub fn day(iso: &str) -> String {
+    let format = if lang() == Lang::En { "%b %-d, %Y" } else { "%d/%m/%Y" };
+    iso.parse::<jiff::Timestamp>().map_or_else(|_| String::new(), |t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime(format).to_string())
 }
 
 #[cfg(test)]

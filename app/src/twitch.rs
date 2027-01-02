@@ -87,9 +87,16 @@ pub fn parse_master(master: &str) -> Vec<Variant> {
     let mut name = None;
     let mut bandwidth = 0u64;
     let mut height = 0u32;
+    let mut group = None;
     for line in master.lines() {
-        if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+        if let Some(attrs) = line.strip_prefix("#EXT-X-MEDIA:") {
+            group = attr(attrs, "NAME");
+        } else if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             name = attr(attrs, "IVS-NAME").or_else(|| attr(attrs, "VIDEO"));
+            // A VOD's source can have this for a name: its group tells the real one.
+            if name.as_deref() == Some("chunked") {
+                name = group.take().or(name);
+            }
             bandwidth = attrs
                 .split(',')
                 .find_map(|a| a.strip_prefix("BANDWIDTH="))
@@ -115,4 +122,14 @@ fn attr(attrs: &str, key: &str) -> Option<String> {
     let start = attrs.find(&format!("{key}=\""))? + key.len() + 2;
     let len = attrs[start..].find('"')?;
     Some(attrs[start..start + len].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_the_source_of_a_vod() {
+        let master = "#EXTM3U\n#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"chunked\",NAME=\"1080p60\",AUTOSELECT=YES\n#EXT-X-STREAM-INF:BANDWIDTH=7700494,RESOLUTION=1920x1080,VIDEO=\"chunked\"\nhttps://a/chunked/index-dvr.m3u8\n#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"480p30\",NAME=\"480p\"\n#EXT-X-STREAM-INF:BANDWIDTH=1344932,RESOLUTION=852x480,VIDEO=\"480p30\"\nhttps://a/480p30/index-dvr.m3u8\n";
+        let v = super::parse_master(master);
+        assert_eq!(v.iter().map(|v| (v.name.as_str(), v.height)).collect::<Vec<_>>(), [("1080p60", 1080), ("480p30", 480)]);
+    }
 }

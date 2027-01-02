@@ -4,7 +4,7 @@ use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 use nsh_icon_lucide::Lucide;
 
-use crate::i18n::{compact, t, tf};
+use crate::i18n::{compact, day, t, tf, views};
 use crate::state::Ctx;
 use crate::style::{BORDER, ELEVATED, FG, HOVER, LIVE, MUTED, SURFACE, TWITCH, TWITCH_DARK, WHITE, c, label};
 use crate::widgets::{avatar, icon, lucide, play_or_add, tip_fn};
@@ -13,6 +13,7 @@ use crate::widgets::{avatar, icon, lucide, play_or_add, tip_fn};
 const HEART: u32 = 0xef_44_44;
 
 pub fn info(ctx: Ctx) -> View {
+    let buttons = element_ref();
     view()
         .flex_none()
         .flex_row()
@@ -26,11 +27,12 @@ pub fn info(ctx: Ctx) -> View {
             let Some(login) = ctx.focused() else { return view() };
             let ch = ctx.info.with(|i| i.get(&login).cloned());
             let name = ch.as_ref().map_or(login.clone(), |c| c.display_name.clone());
-            let stream = ch.as_ref().and_then(|c| c.stream.clone());
+            let video = ctx.recorded.with(|r| r.get(&(false, login.clone())).map(|r| r.video.clone()));
+            let stream = ch.as_ref().and_then(|c| c.stream.clone()).filter(|_| video.is_none());
             // Not translated in the Tauri app either.
-            let title = stream.as_ref().map(|s| s.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("{login} - Streaming"));
-            let game = stream.as_ref().map(|s| s.game.clone()).filter(|g| !g.is_empty()).unwrap_or_else(|| "Just Chatting".to_owned());
-            let guests = ch.as_ref().map_or_else(Vec::new, |c| c.guests.clone());
+            let title = video.as_ref().map(|v| v.title.clone()).or_else(|| stream.as_ref().map(|s| s.title.clone())).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("{login} - Streaming"));
+            let game = video.as_ref().map(|v| v.game.clone()).or_else(|| stream.as_ref().map(|s| s.game.clone())).filter(|g| !g.is_empty()).unwrap_or_else(|| "Just Chatting".to_owned());
+            let guests = ch.as_ref().filter(|_| video.is_none()).map_or_else(Vec::new, |c| c.guests.clone());
             let pic = avatar(ch.as_ref().map_or_else(String::new, |c| c.avatar.clone()), 64.0)
                 .border(px(2.0))
                 .border_color(c(TWITCH))
@@ -62,27 +64,6 @@ pub fn info(ctx: Ctx) -> View {
             line = line
                 .child(label("•", 14.0, MUTED).opacity(0.5))
                 .child(label(game, 14.0, TWITCH).font_weight(FontWeight::SEMIBOLD).cursor(Cursor::Pointer).hover(Styled::underline));
-            let right = view()
-                .items_end()
-                .gap(px(12.0))
-                .child(follow(ctx, ch.as_ref().map(|c| c.id.clone())))
-                .child(stream.map(|s| {
-                    let started = crate::time::parse_iso_ms(&s.started_at);
-                    let viewers = s.viewers;
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(16.0))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(lucide(Lucide::Video, 16.0, LIVE))
-                                .child(text(move || compact(viewers)).text_size(px(14.0)).text_color(c(LIVE)).font_weight(FontWeight::SEMIBOLD)),
-                        )
-                        .child(started.map(uptime))
-                }));
             view()
                 .flex_1()
                 .flex_row()
@@ -90,8 +71,100 @@ pub fn info(ctx: Ctx) -> View {
                 .gap(px(16.0))
                 .child(pic)
                 .child(view().flex_1().min_w(px(0.0)).child(label(title, 18.0, FG).font_weight(FontWeight::BOLD).truncate().select_text()).child(line))
-                .child(right)
         }))
+        .child(
+            view()
+                .flex_none()
+                .items_end()
+                .gap(px(12.0))
+                .child(
+                    view()
+                        .element_ref(&buttons)
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(videos_button(ctx, buttons))
+                        .child(dynamic(move || {
+                            let login = ctx.focused()?;
+                            Some(follow(ctx, ctx.info.with(|i| i.get(&login).map(|c| c.id.clone()))))
+                        })),
+                )
+                .child(dynamic(move || figures(ctx))),
+        )
+}
+
+/// Under the buttons: the viewers and the uptime of a live, the date and the
+/// views of a past broadcast.
+fn figures(ctx: Ctx) -> Option<View> {
+    let login = ctx.focused()?;
+    if let Some(v) = ctx.recorded.with(|r| r.get(&(false, login.clone())).map(|r| r.video.clone())) {
+        return Some(view().child(text(move || format!("{} • {}", day(&v.started_at), views(v.views))).text_size(px(14.0)).text_color(c(MUTED))));
+    }
+    let s = ctx.info.with(|i| i.get(&login).and_then(|c| c.stream.clone()))?;
+    let viewers = s.viewers;
+    Some(
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(16.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(lucide(Lucide::Video, 16.0, LIVE))
+                    .child(text(move || compact(viewers)).text_size(px(14.0)).text_color(c(LIVE)).font_weight(FontWeight::SEMIBOLD)),
+            )
+            .child(crate::time::parse_iso_ms(&s.started_at).map(uptime)),
+    )
+}
+
+/// Opens the list of the channel's past broadcasts. Not in a `dynamic`:
+/// each refresh of the info would close the list. The list ends on the right
+/// edge of `anchor`, the row of buttons.
+fn videos_button(ctx: Ctx, anchor: ElementRef) -> View {
+    let open = signal(false);
+    let channel = computed(move || ctx.focused());
+    // Another channel's list is another list.
+    effect(move || {
+        channel.get();
+        if open.get_untracked() {
+            open.set(false);
+        }
+    });
+    let button = view()
+        .test_id("videos")
+        .p(px(6.0))
+        .rounded(px(6.0))
+        .cursor(Cursor::Pointer)
+        .hover(|s| s.bg(c(HOVER)))
+        .tooltip(tip_fn(|| t("videos.title")))
+        .on_press(move || open.update(|o| *o = !*o))
+        .child(lucide(Lucide::ListVideo, 18.0, MUTED));
+    view().flex_none().child(button).child(dynamic(move || {
+        let login = channel.get().filter(|_| open.get())?;
+        Some(
+            overlay()
+                .anchor(&anchor)
+                .placement(Placement::Top)
+                .align(Align::End)
+                .offset(px(8.0))
+                .on_press_outside(move |_: &Point<Points>| open.set(false))
+                .on_cancel(move || open.set(false))
+                .child(
+                    view()
+                        .test_id("videos-menu")
+                        .w(px(440.0))
+                        .rounded(px(8.0))
+                        .overflow_hidden()
+                        .bg(c(SURFACE))
+                        .border_1()
+                        .border_color(c(BORDER))
+                        .shadow_lg()
+                        .child(scroll().max_h(px(420.0)).child(view().p(px(8.0)).child(crate::videos::list(ctx, false, &login, move || open.set(false))))),
+                ),
+        )
+    }))
 }
 
 /// Twitch refuses our follow mutation (see CLAUDE.md), so the button shows

@@ -24,6 +24,7 @@
 
 - **Close to live**: about 1 second behind, with the quality adapted to your connection or picked by you
 - **Rewind**: go back in a live when the channel keeps its past broadcasts
+- **Past broadcasts**: watch a channel's VODs with their chat, even while it is offline
 - **Grid**: up to 4 streams at once, with the sound of the one you select
 - **Pop-out windows**: a stream in its own window, with its chat
 - **Chat**: emotes from Twitch, 7TV, BTTV and FFZ, badges and replies

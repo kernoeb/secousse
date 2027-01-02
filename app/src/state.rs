@@ -5,8 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use secousse_core::model::{self, Channel, Me};
+use secousse_core::model::{self, Channel, Me, Video};
 use serde::{Deserialize, Serialize};
+
+use crate::history::History;
 
 pub const GRID_MAX_TILES: usize = 4;
 /// How often the lists and the stream info refresh, as in the Tauri app.
@@ -87,6 +89,14 @@ fn save_prefs(p: &Prefs) {
     }
 }
 
+/// A past broadcast that plays in place of its channel's live.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recorded {
+    pub video: Video,
+    /// Seconds from its start.
+    pub from: f64,
+}
+
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub prefs: Signal<Prefs>,
@@ -113,6 +123,11 @@ pub struct Ctx {
     /// The rewinds in progress, for the chats: by whether a pop-out plays it,
     /// and channel.
     pub replays: Signal<HashMap<(bool, String), crate::replay::Playing>>,
+    /// The past broadcasts that play, by the same key. Not kept after a
+    /// restart: the channel is then back to its live.
+    pub recorded: Signal<HashMap<(bool, String), Recorded>>,
+    /// How far the past broadcasts were watched.
+    pub history: Signal<History>,
     /// Stream Together guests by channel id, for the lists.
     pub collabs: Signal<HashMap<String, Vec<model::Guest>>>,
     pub fullscreen: Signal<bool>,
@@ -164,6 +179,8 @@ impl Ctx {
             thumbs_sharp: stored(HashSet::new()),
             info: signal(HashMap::new()),
             replays: signal(HashMap::new()),
+            recorded: signal(HashMap::new()),
+            history: signal(History::load()),
             collabs: signal(HashMap::new()),
             fullscreen: signal(false),
             mini: signal(false),
@@ -206,6 +223,7 @@ impl Ctx {
     /// Plays one channel alone, or nothing for the browse page.
     pub fn select(self, login: Option<&str>) {
         self.mini.set(false);
+        self.forget_recorded(None);
         self.prefs.update(|p| {
             p.grid_channels = login.map_or_default(|l| vec![l.to_owned()]);
             p.focused_index = 0;
@@ -219,6 +237,7 @@ impl Ctx {
         if let Some(i) = at {
             self.prefs.update(|p| p.focused_index = i);
         } else if self.can_add() {
+            self.forget_recorded(Some(login));
             self.prefs.update(|p| {
                 p.grid_channels.push(login.to_owned());
                 p.focused_index = p.grid_channels.len() - 1;
@@ -228,7 +247,67 @@ impl Ctx {
         }
     }
 
+    /// A past broadcast of `login` was picked in the list: it goes on from
+    /// where it was left. The one on screen plays on, unless it is over.
+    pub fn pick_video(self, popout: bool, login: &str, video: Video) {
+        let same = self.recorded.with_untracked(|r| r.get(&(popout, login.to_owned())).is_some_and(|r| r.video.id == video.id));
+        if same {
+            crate::seekbar::play_again(login, &video.id);
+        } else {
+            let from = self.history.with_untracked(|h| h.resume(&video.id, video.length));
+            self.play_video(popout, login, video, from);
+        }
+        // Closed in the small window, its tile waits for a click: this is one.
+        #[cfg(not(target_os = "android"))]
+        if !popout && self.pip.with_untracked(|p| p.waits(login)) {
+            self.pip.update(|p| p.forget(login));
+        }
+    }
+
+    /// Plays a past broadcast of `login` in its tile, or in its pop-out.
+    pub fn play_video(self, popout: bool, login: &str, video: Video, from: f64) {
+        let key = (popout, login.to_owned());
+        crate::seekbar::forget_place(&key);
+        self.recorded.update(|r| {
+            r.insert(key, Recorded { video, from });
+        });
+    }
+
+    /// Back to the channel's live, or to its offline page.
+    pub fn leave_video(self, popout: bool, login: &str) {
+        let key = (popout, login.to_owned());
+        crate::seekbar::forget_place(&key);
+        if self.recorded.with_untracked(|r| r.contains_key(&key)) {
+            self.recorded.update(|r| {
+                r.remove(&key);
+            });
+        }
+    }
+
+    /// The main window leaves the past broadcast of `login`, or all of them.
+    /// Not one that plays in the small window.
+    fn forget_recorded(self, login: Option<&str>) {
+        let gone: Vec<String> = self.recorded.with_untracked(|r| {
+            r.keys().filter(|(popout, l)| !popout && login.is_none_or(|x| x == l) && !self.sent_away(l)).map(|(_, l)| l.clone()).collect()
+        });
+        for l in gone {
+            self.leave_video(false, &l);
+        }
+    }
+
+    /// `login` left its tile for the small window.
+    #[allow(unused_variables, reason = "a phone has no such window of ours")]
+    fn sent_away(self, login: &str) -> bool {
+        #[cfg(not(target_os = "android"))]
+        return untracked(|| crate::pip::away(self, login));
+        #[cfg(target_os = "android")]
+        false
+    }
+
     pub fn remove_tile(self, at: usize) {
+        if let Some(login) = self.prefs.with_untracked(|p| p.grid_channels.get(at).cloned()) {
+            self.forget_recorded(Some(&login));
+        }
         self.prefs.update(|p| {
             if at >= p.grid_channels.len() {
                 return;
@@ -507,8 +586,7 @@ impl Ctx {
     }
 
     fn on_screen(self, login: &str) -> bool {
-        #[cfg(not(target_os = "android"))]
-        if untracked(|| crate::pip::away(self, login)) {
+        if self.sent_away(login) {
             return true;
         }
         self.prefs.with_untracked(|p| p.grid_channels.iter().any(|c| c == login)) || self.popouts.with_untracked(|p| p.iter().any(|c| c == login))
@@ -562,6 +640,8 @@ impl Ctx {
         let focused = self.prefs.with_untracked(|p| p.grid_channels.get(p.focused_index).cloned()).filter(|_| self.main_open.get_untracked());
         #[cfg(not(target_os = "android"))]
         let focused = self.pip.with_untracked(|p| p.watched(focused.as_deref()).map(str::to_owned));
+        // A past broadcast is not the live.
+        let focused = focused.filter(|l| !self.recorded.with_untracked(|r| r.contains_key(&(false, l.clone()))));
         let target = self.me.with_untracked(|me| self.info.with_untracked(|i| watch_target(me.as_ref(), focused.as_deref(), i)));
         let Some(w) = target else { return };
         secousse_core::spawn(async move {

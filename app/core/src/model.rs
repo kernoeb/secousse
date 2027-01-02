@@ -47,6 +47,21 @@ pub struct Guest {
     pub avatar: String,
 }
 
+/// A past broadcast that its channel keeps.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Video {
+    pub id: String,
+    pub title: String,
+    pub game: String,
+    /// The thumbnail. Empty when Twitch has none.
+    pub preview: String,
+    /// ISO 8601 start of the broadcast.
+    pub started_at: String,
+    /// Seconds.
+    pub length: f64,
+    pub views: u64,
+}
+
 /// The logged-in user.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Me {
@@ -160,6 +175,29 @@ pub fn search_results(data: &Value) -> Vec<Channel> {
     data["searchUsers"]["edges"].as_array().into_iter().flatten().filter_map(|e| channel(&e["node"])).collect()
 }
 
+/// `get_videos`, without the one being recorded: the live's rewind plays it.
+#[must_use]
+pub fn videos(data: &Value) -> Vec<Video> {
+    data["user"]["videos"]["edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|e| &e["node"])
+        .filter(|v| v["status"] != "RECORDING")
+        .filter_map(|v| {
+            Some(Video {
+                id: v["id"].as_str()?.to_owned(),
+                title: s(&v["title"]),
+                game: game(v),
+                preview: s(&v["previewThumbnailURL"]),
+                started_at: s(&v["createdAt"]),
+                length: v["lengthSeconds"].as_f64().unwrap_or(0.0),
+                views: v["viewCount"].as_u64().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
 #[must_use]
 pub fn me(data: &Value) -> Option<Me> {
     let v = &data["viewer"];
@@ -199,6 +237,22 @@ mod tests {
         assert_eq!((a.login.as_str(), a.display_name.as_str()), ("a", "A"));
         let st = a.stream.as_ref().unwrap();
         assert_eq!((st.viewers, st.game.as_str(), st.preview.as_str()), (5, "Chess", "p"));
+    }
+
+    #[test]
+    fn reads_past_broadcasts_but_not_the_one_being_recorded() {
+        let data = json!({"user": {"videos": {"edges": [
+            {"node": {"id": "3", "status": "RECORDING", "lengthSeconds": 60}},
+            {"node": {"id": "2", "status": "RECORDED", "title": "t", "createdAt": "2026-12-31T22:45:01Z", "lengthSeconds": 1819,
+                "viewCount": 7, "previewThumbnailURL": "p", "game": {"displayName": "Chess"}}},
+            {"node": {"id": "1", "status": "RECORDED", "title": null, "lengthSeconds": 5, "game": null}},
+        ]}}});
+        let list = super::videos(&data);
+        assert_eq!(list.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["2", "1"]);
+        let v = &list[0];
+        assert_eq!((v.title.as_str(), v.game.as_str(), v.preview.as_str(), v.views), ("t", "Chess", "p", 7));
+        assert!((v.length - 1819.0).abs() < f64::EPSILON);
+        assert!(super::videos(&json!({"user": null})).is_empty());
     }
 
     #[test]

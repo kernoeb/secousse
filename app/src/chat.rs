@@ -1916,7 +1916,9 @@ fn composer(p: Panel) -> View {
         .placeholder_color(rgb(MUTED).opacity(0.4).to_hsla())
         .placeholder(move || {
             t(if p.replaying.get() {
-                "chat.replayPlaceholder"
+                // Offline, a past broadcast plays: there is no live to go back to.
+                let live = p.channel().is_some_and(|ch| p.ctx.info.with(|i| i.get(&ch).is_some_and(|c| c.stream.is_some())));
+                if live { "chat.replayPlaceholder" } else { "chat.replayOffline" }
             } else if !p.ctx.auth_resolved.get() {
                 "chat.connecting"
             } else if !p.logged_in() {

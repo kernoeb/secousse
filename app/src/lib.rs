@@ -14,6 +14,7 @@ mod demux;
 #[cfg(target_os = "android")]
 mod emote_view;
 mod grid;
+mod history;
 mod i18n;
 mod info;
 pub mod logging;
@@ -38,6 +39,7 @@ mod threads;
 mod time;
 mod twitch;
 mod update;
+mod videos;
 mod widgets;
 
 use nsh_core::prelude::*;

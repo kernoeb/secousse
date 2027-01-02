@@ -44,6 +44,7 @@
   "chat.title": "Stream Chat",
   "chat.replay": "Chat Replay",
   "chat.replayPlaceholder": "Go back to live to send a message",
+  "chat.replayOffline": "The channel is offline",
   "chat.send": "Chat",
   "chat.open": "Open chat",
   "chat.close": "Close chat",
@@ -79,5 +80,14 @@
   "player.pipClose": "Close",
   "player.pipPlaying": "Playing in picture in picture",
   "popout.toggleChat": "Toggle chat",
-  "popout.alwaysOnTop": "Always on top"
+  "popout.alwaysOnTop": "Always on top",
+  "videos.title": "Past broadcasts",
+  "videos.badge": "VOD",
+  "videos.leave": "Leave the VOD",
+  "videos.empty": "This channel has no VOD.",
+  "videos.failed": "Cannot load the VODs.",
+  "videos.failedPlay": "Cannot load this VOD.",
+  "videos.refused": "This VOD is for subscribers only, or no longer exists.",
+  "views_one": "{count} view",
+  "views_other": "{count} views"
 }

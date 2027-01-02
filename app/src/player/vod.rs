@@ -1,5 +1,6 @@
 //! Rewind: plays the VOD Twitch records during a broadcast, from any point
-//! since the stream started. A mode apart from live: no live edge, no
+//! since the stream started. Also plays a past broadcast, which is the same
+//! with an end (`Av::recorded`). A mode apart from live: no live edge, no
 //! catch-up, no ABR (it keeps the rendition live was on), and a seek
 //! flushes and starts again at the segment that holds the target.
 
@@ -42,6 +43,8 @@ struct Inner {
     edge: f64,
     /// The playlist ended (`#EXT-X-ENDLIST`): the broadcast is over.
     ended: bool,
+    /// Its last segment was handed over: nothing more comes.
+    done: bool,
 }
 
 impl State {
@@ -100,11 +103,12 @@ pub(super) fn start(av: &Arc<Av>, context: &Events, req: Request) {
         s.base = None;
         s.target = req.at;
         s.seq = req.seq;
+        s.done = false;
     }
     log::info!("rewind: seek to {:.1} s", req.at);
     let (av, context) = (av.clone(), context.clone());
     std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&av, generation)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&av, &context, generation)));
         let failure = match result {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some((status(&e), e.to_string())),
@@ -150,6 +154,17 @@ impl Playlist {
             return None;
         }
         Some(self.segments.iter().rposition(|s| s.start <= at).unwrap_or(0))
+    }
+
+    /// The segment to play `at` from. An earlier one when the broadcast ends
+    /// too soon after it: playback starts once `START_CUSHION` is buffered.
+    fn start_at(&self, at: f64) -> Option<usize> {
+        let i = self.segment_at(at)?;
+        if !self.ended {
+            return Some(i);
+        }
+        let latest = self.length() - START_CUSHION - 0.5;
+        Some(i.min(self.segments.iter().rposition(|s| s.start <= latest).unwrap_or(0)))
     }
 }
 
@@ -197,7 +212,7 @@ fn parse(text: &str, url: &str) -> Playlist {
 
 /// Plays the VOD from the target, one segment after the other, at most
 /// `AHEAD` seconds ahead of the picture.
-fn run(av: &Av, generation: u64) -> Result<(), twitch::Error> {
+fn run(av: &Av, context: &Events, generation: u64) -> Result<(), twitch::Error> {
     let current = || av.alive.load(Ordering::SeqCst) && av.generation.load(Ordering::SeqCst) == generation;
     let (master, target, cached) = {
         let s = av.vod.lock();
@@ -205,7 +220,19 @@ fn run(av: &Av, generation: u64) -> Result<(), twitch::Error> {
     };
     let variants = if cached.is_empty() {
         let v = twitch::parse_master(&String::from_utf8_lossy(&get(&master)?.0));
+        // Its feed can have been replaced meanwhile: the list is the new one's.
+        if !current() {
+            return Ok(());
+        }
         av.vod.lock().variants.clone_from(&v);
+        // No live gave its renditions: these are the ones to pick from.
+        if av.recorded.load(Ordering::SeqCst) {
+            let picked = super::pick(&v, &av.want.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            av.pinned.store(picked.is_some(), Ordering::SeqCst);
+            av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone_from(&v);
+            av.level.store(picked.unwrap_or(0), Ordering::SeqCst);
+            super::tell_levels(context, &v);
+        }
         v
     } else {
         cached
@@ -232,7 +259,7 @@ fn run(av: &Av, generation: u64) -> Result<(), twitch::Error> {
         let mut i = if let Some(i) = next {
             i
         } else {
-            let Some(i) = playlist.segment_at(target) else {
+            let Some(i) = playlist.start_at(target) else {
                 sleep_while(&current, 2.0);
                 continue;
             };
@@ -246,7 +273,8 @@ fn run(av: &Av, generation: u64) -> Result<(), twitch::Error> {
             i
         };
         while let Some(seg) = playlist.segments.get(i) {
-            if now_ms() - read_at > REFRESH * 1000.0 {
+            // Once ended, it changes no more.
+            if !playlist.ended && now_ms() - read_at > REFRESH * 1000.0 {
                 break;
             }
             loop {
@@ -274,6 +302,15 @@ fn run(av: &Av, generation: u64) -> Result<(), twitch::Error> {
         if playlist.segments.get(i).is_none() {
             if playlist.ended {
                 log::info!("rewind: reached the end of the VOD");
+                {
+                    // Under the lock `start` takes after it ends this feed: a
+                    // seek during the last download must not find it done.
+                    let mut s = av.vod.lock();
+                    if !current() {
+                        return Ok(());
+                    }
+                    s.done = true;
+                }
                 while current() {
                     std::thread::sleep(Duration::from_millis(500));
                 }
@@ -358,7 +395,12 @@ pub(super) struct Tick {
     stalled: bool,
     stalls: u32,
     last_restart: u32,
+    /// The tick of the last stall.
+    last_stall: Option<u32>,
 }
+
+/// Two stalls this close (in ticks, 30 s) and the rendition does not fit the link.
+const STALLS_APART: u32 = 120;
 
 pub(super) fn tick(av: &Arc<Av>, context: &Events, t: &mut Tick) {
     t.n += 1;
@@ -368,23 +410,43 @@ pub(super) fn tick(av: &Arc<Av>, context: &Events, t: &mut Tick) {
     };
     let clock = av.clock();
     let ahead = end - clock;
-    let (base, target, seq, edge, ended, url) = {
+    let (base, target, seq, edge, ended, done, url) = {
         let s = av.vod.lock();
-        (s.base, s.target, s.seq, s.edge, s.ended, s.url.clone())
+        (s.base, s.target, s.seq, s.edge, s.ended, s.done, s.url.clone())
     };
     let position = match base {
         Some(b) if started => b + clock,
         _ => target,
     };
+    // The last frames are on screen. Not as close as a stall: a player can
+    // hold its clock at the start of the very last one.
+    let finished = done && started && ahead < 0.25;
     // Paused, the feed is stopped: no stall to handle, no seek to restart.
     if started && !av.paused.load(Ordering::SeqCst) {
-        let at_end = ended && position >= edge - 1.0;
-        if !t.stalled && ahead < 0.05 && !at_end {
+        if finished {
+            // The clock would run on past the end.
+            if av.rate() != 0.0 {
+                av.set_rate(0.0, None);
+            }
+        } else if !t.stalled && ahead < 0.05 {
             t.stalled = true;
             t.stalls += 1;
             log::info!("rewind: stall at {position:.1} s");
             av.set_rate(0.0, None);
-        } else if t.stalled && ahead > START_CUSHION + 1.0 {
+            let again = t.last_stall.replace(t.n).is_some_and(|n| t.n - n < STALLS_APART);
+            if again && av.recorded.load(Ordering::SeqCst) && !av.pinned.load(Ordering::SeqCst) {
+                let count = av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
+                let level = av.level.load(Ordering::SeqCst);
+                if level + 1 < count {
+                    log::info!("rewind: second stall within 30 s: one quality down");
+                    av.level.store(level + 1, Ordering::SeqCst);
+                    t.stalled = false;
+                    t.last_stall = None;
+                    start(av, context, Request { url, at: position, seq });
+                    return;
+                }
+            }
+        } else if t.stalled && (done || ahead > START_CUSHION + 1.0) {
             t.stalled = false;
             av.set_rate(1.0, None);
         }
@@ -407,6 +469,7 @@ pub(super) fn tick(av: &Arc<Av>, context: &Events, t: &mut Tick) {
             "rate": av.rate(),
             "stalls": t.stalls,
             "ended": ended,
+            "finished": finished,
         });
         log::debug!("vod {event}");
         context.emit("vod", event);
@@ -456,6 +519,17 @@ mod tests {
         // Past the end: the last segment; nothing in an empty playlist.
         assert_eq!(p.segment_at(500.0), Some(2));
         assert_eq!(parse("#EXTM3U\n", BASE).segment_at(5.0), None);
+    }
+
+    #[test]
+    fn starts_early_enough_to_play_a_short_end() {
+        let text = |end: &str| format!("#EXTM3U\n#EXTINF:10.000,\n0.ts\n#EXTINF:10.000,\n1.ts\n#EXTINF:0.700,\n2.ts\n{end}");
+        let ended = parse(&text("#EXT-X-ENDLIST\n"), BASE);
+        assert_eq!(ended.start_at(20.4), Some(1));
+        assert_eq!(ended.start_at(5.0), Some(0));
+        // More is on its way.
+        assert_eq!(parse(&text(""), BASE).start_at(20.4), Some(2));
+        assert_eq!(parse("#EXTM3U\n#EXT-X-ENDLIST\n", BASE).start_at(5.0), None);
     }
 
     #[test]
