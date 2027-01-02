@@ -99,6 +99,37 @@ thread_local! {
     static PIP: RefCell<Option<Rewind>> = const { RefCell::new(None) };
     /// The rewinds on their way to another window, by channel.
     static MOVING: RefCell<HashMap<String, Session>> = RefCell::new(HashMap::new());
+    /// Where each past broadcast that plays is: its id and seconds, by the key
+    /// of [`Ctx::recorded`]. A player made again goes on from there.
+    static PLACES: RefCell<HashMap<(bool, String), (String, f64)>> = RefCell::new(HashMap::new());
+}
+
+/// The past broadcast of `key` was picked or left: the next one starts anew.
+pub fn forget_place(key: &(bool, String)) {
+    PLACES.with(|p| p.borrow_mut().remove(key));
+}
+
+/// Keeps [`PLACES`] up to date. Once played to its end, it starts again.
+fn keep_place(rw: Rewind, key: (bool, String), id: String) {
+    effect(move || {
+        let at = if rw.finished.get() { 0.0 } else { rw.position.get() };
+        PLACES.with(|p| p.borrow_mut().insert(key.clone(), (id.clone(), at)));
+    });
+}
+
+/// Plays `id` again if it is the past broadcast of `login` in the main or the
+/// small window, and it ended or failed there.
+pub fn play_again(login: &str, id: &str) {
+    let small = || PIP.with(|p| *p.borrow()).filter(|rw| rw.channel.with_untracked(|c| c == login));
+    let Some(rw) = TILES.with(|t| t.borrow().get(login).copied()).or_else(small) else { return };
+    if !rw.recorded.with(|r| r.as_ref().is_some_and(|r| r.video.id == id)) {
+        return;
+    }
+    if rw.failed.get_untracked().is_some() {
+        rw.retry();
+    } else if rw.finished.get_untracked() {
+        rw.replay();
+    }
 }
 
 /// Where a player with rewind sits. Only grid tiles go in [`TILES`]: a
@@ -413,7 +444,10 @@ fn behind(seconds: f64) -> String {
 /// reads [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
 /// With a `recorded` broadcast, it plays that from the start.
 pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle, recorded: Option<Recorded>) -> Rewind {
-    let from = recorded.as_ref().map(|r| r.from);
+    let key = (slot == Slot::Popout, channel.to_owned());
+    let video = recorded.as_ref().map(|r| r.video.id.clone());
+    let place = PLACES.with(|p| p.borrow().get(&key).filter(|(id, _)| Some(id) == video.as_ref()).map(|(_, at)| *at));
+    let from = recorded.as_ref().map(|r| place.unwrap_or(r.from));
     let rw = Rewind::new(ctx, slot == Slot::Popout, channel, idle, recorded);
     let moved = MOVING.with(|m| m.borrow_mut().remove(channel));
     // Only of what plays now: another broadcast can have been picked since.
@@ -422,6 +456,9 @@ pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle, recorded: Option<
         rw.session.set(Some(s));
     } else if let Some(from) = from {
         rw.seek(from);
+    }
+    if let Some(id) = video {
+        keep_place(rw, key, id);
     }
     tell_chat(ctx, slot, channel, rw);
     match slot {

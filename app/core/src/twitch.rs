@@ -503,7 +503,15 @@ impl TwitchClient {
         "#;
         let payload = serde_json::json!({ "query": query, "variables": { "id": vod_id } });
 
-        let res = self.client.post(GQL_URL).headers(self.gql_headers()).json(&payload).send().await?;
+        let res = self
+            .client
+            .post(GQL_URL)
+            .headers(self.gql_headers())
+            // No seek tries again before this answer.
+            .timeout(std::time::Duration::from_secs(15))
+            .json(&payload)
+            .send()
+            .await?;
 
         let gql_res = res.json::<GQLResponse<serde_json::Value>>().await?;
         let data = gql_res.data.unwrap_or_default();

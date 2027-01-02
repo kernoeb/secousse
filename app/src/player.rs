@@ -257,6 +257,9 @@ impl SbufPlayer {
     fn load(&self) {
         self.av.vod.leave();
         if self.av.recorded.load(Ordering::SeqCst) {
+            // It failed: what is buffered must not be heard under the message.
+            self.av.generation.fetch_add(1, Ordering::SeqCst);
+            self.av.flush();
             return;
         }
         let Some(channel) = self.channel.clone().filter(|c| !c.is_empty()) else { return };

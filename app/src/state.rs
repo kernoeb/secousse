@@ -244,14 +244,28 @@ impl Ctx {
 
     /// Plays a past broadcast of `login` in its tile, or in its pop-out.
     pub fn play_video(self, popout: bool, login: &str, video: Video, from: f64) {
-        self.recorded.update(|r| {
-            r.insert((popout, login.to_owned()), Recorded { video, from });
-        });
+        let key = (popout, login.to_owned());
+        let now = Recorded { video, from };
+        // The same one plays on, unless it is over.
+        if self.recorded.with_untracked(|r| r.get(&key) == Some(&now)) {
+            crate::seekbar::play_again(login, &now.video.id);
+        } else {
+            crate::seekbar::forget_place(&key);
+            self.recorded.update(|r| {
+                r.insert(key, now);
+            });
+        }
+        // Closed in the small window, its tile waits for a click: this is one.
+        #[cfg(not(target_os = "android"))]
+        if !popout && self.pip.with_untracked(|p| p.waits(login)) {
+            self.pip.update(|p| p.forget(login));
+        }
     }
 
     /// Back to the channel's live, or to its offline page.
     pub fn leave_video(self, popout: bool, login: &str) {
         let key = (popout, login.to_owned());
+        crate::seekbar::forget_place(&key);
         if self.recorded.with_untracked(|r| r.contains_key(&key)) {
             self.recorded.update(|r| {
                 r.remove(&key);

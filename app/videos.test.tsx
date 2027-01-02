@@ -39,6 +39,17 @@ test("plays a past broadcast of an offline channel", async () => {
   await app.waitUntil(() => props().rewind?.at === 0, { timeout: 5000 });
   expect((app.nativeProps(`id:video-${CHANNEL}`)?.props as any).paused).toBe(false);
 
+  // Ended again, picking it in the list does the same.
+  await emit({ position: 1000, edge: 1000, started: true, finished: true });
+  await app.waitUntil(() => (app.nativeProps(`id:video-${CHANNEL}`)?.props as any).paused === true, { timeout: 5000 });
+  const ended = props().rewind?.seq ?? 0;
+  await app.press("id:videos");
+  await app.waitFor("id:vod-0", { timeout: 15000 });
+  await app.press("id:vod-0");
+  await app.waitUntil(() => (props().rewind?.seq ?? 0) > ended, { timeout: 5000 });
+  expect(props().rewind?.at).toBe(0);
+  expect((app.nativeProps(`id:video-${CHANNEL}`)?.props as any).paused).toBe(false);
+
   // Another one, from the button under the player.
   await app.press("id:videos");
   await app.waitFor("id:vod-1", { timeout: 15000 });

@@ -42,6 +42,11 @@ impl Pip {
         focused.filter(|f| !self.closed.iter().any(|c| c == f)).or(self.playing.as_deref())
     }
 
+    /// `login` was closed there: its tile waits for a click.
+    pub fn waits(&self, login: &str) -> bool {
+        self.closed.iter().any(|c| c == login)
+    }
+
     /// `login` plays as usual again.
     pub fn forget(&mut self, login: &str) {
         self.playing.take_if(|p| p == login);
@@ -84,7 +89,13 @@ fn back(ctx: Ctx, login: &str) {
     match tiles.iter().position(|c| c == login) {
         Some(at) => ctx.focus(at),
         // Several other streams stay: it joins them.
-        None if tiles.len() > 1 => ctx.add_to_grid(login),
+        None if tiles.len() > 1 => {
+            // A full grid gives it a pop-out: its past broadcast goes on there.
+            if !ctx.can_add() && !ctx.popouts.with_untracked(|p| p.iter().any(|c| c == login)) {
+                seekbar::video_to_popout(ctx, login);
+            }
+            ctx.add_to_grid(login);
+        }
         None => ctx.select(Some(login)),
     }
     ctx.pip.update(|p| p.forget(login));

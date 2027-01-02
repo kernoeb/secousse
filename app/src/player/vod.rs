@@ -155,6 +155,17 @@ impl Playlist {
         }
         Some(self.segments.iter().rposition(|s| s.start <= at).unwrap_or(0))
     }
+
+    /// The segment to play `at` from. An earlier one when the broadcast ends
+    /// too soon after it: playback starts once `START_CUSHION` is buffered.
+    fn start_at(&self, at: f64) -> Option<usize> {
+        let i = self.segment_at(at)?;
+        if !self.ended {
+            return Some(i);
+        }
+        let latest = self.length() - START_CUSHION - 0.5;
+        Some(i.min(self.segments.iter().rposition(|s| s.start <= latest).unwrap_or(0)))
+    }
 }
 
 /// `href` from the playlist at `base`: VOD playlists use relative URLs.
@@ -248,7 +259,7 @@ fn run(av: &Av, context: &Events, generation: u64) -> Result<(), twitch::Error> 
         let mut i = if let Some(i) = next {
             i
         } else {
-            let Some(i) = playlist.segment_at(target) else {
+            let Some(i) = playlist.start_at(target) else {
                 sleep_while(&current, 2.0);
                 continue;
             };
@@ -262,7 +273,8 @@ fn run(av: &Av, context: &Events, generation: u64) -> Result<(), twitch::Error> 
             i
         };
         while let Some(seg) = playlist.segments.get(i) {
-            if now_ms() - read_at > REFRESH * 1000.0 {
+            // Once ended, it changes no more.
+            if !playlist.ended && now_ms() - read_at > REFRESH * 1000.0 {
                 break;
             }
             loop {
@@ -290,7 +302,15 @@ fn run(av: &Av, context: &Events, generation: u64) -> Result<(), twitch::Error> 
         if playlist.segments.get(i).is_none() {
             if playlist.ended {
                 log::info!("rewind: reached the end of the VOD");
-                av.vod.lock().done = true;
+                {
+                    // Under the lock `start` takes after it ends this feed: a
+                    // seek during the last download must not find it done.
+                    let mut s = av.vod.lock();
+                    if !current() {
+                        return Ok(());
+                    }
+                    s.done = true;
+                }
                 while current() {
                     std::thread::sleep(Duration::from_millis(500));
                 }
@@ -426,7 +446,7 @@ pub(super) fn tick(av: &Arc<Av>, context: &Events, t: &mut Tick) {
                     return;
                 }
             }
-        } else if t.stalled && ahead > START_CUSHION + 1.0 {
+        } else if t.stalled && (done || ahead > START_CUSHION + 1.0) {
             t.stalled = false;
             av.set_rate(1.0, None);
         }
@@ -499,6 +519,17 @@ mod tests {
         // Past the end: the last segment; nothing in an empty playlist.
         assert_eq!(p.segment_at(500.0), Some(2));
         assert_eq!(parse("#EXTM3U\n", BASE).segment_at(5.0), None);
+    }
+
+    #[test]
+    fn starts_early_enough_to_play_a_short_end() {
+        let text = |end: &str| format!("#EXTM3U\n#EXTINF:10.000,\n0.ts\n#EXTINF:10.000,\n1.ts\n#EXTINF:0.700,\n2.ts\n{end}");
+        let ended = parse(&text("#EXT-X-ENDLIST\n"), BASE);
+        assert_eq!(ended.start_at(20.4), Some(1));
+        assert_eq!(ended.start_at(5.0), Some(0));
+        // More is on its way.
+        assert_eq!(parse(&text(""), BASE).start_at(20.4), Some(2));
+        assert_eq!(parse("#EXTM3U\n#EXT-X-ENDLIST\n", BASE).start_at(5.0), None);
     }
 
     #[test]
