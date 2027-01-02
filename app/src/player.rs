@@ -90,6 +90,8 @@ struct Av {
     in_ad: AtomicBool,
     /// A quality the user picked: adaptive bitrate leaves it alone.
     pinned: AtomicBool,
+    /// The `recorded` prop: a past broadcast plays, and the channel's live never does.
+    recorded: AtomicBool,
     /// The `quality` prop: null for auto, a height, or a rendition's name.
     want: Mutex<JsonValue>,
     /// The player that shows it: another one can take it over.
@@ -190,6 +192,7 @@ impl SbufPlayer {
             paused: AtomicBool::new(false),
             in_ad: AtomicBool::new(false),
             pinned: AtomicBool::new(false),
+            recorded: AtomicBool::new(false),
             want: Mutex::new(JsonValue::Null),
             #[cfg(any(target_os = "macos", windows))]
             owner: AtomicU64::new(id),
@@ -228,21 +231,34 @@ impl SbufPlayer {
     }
 
     /// Pins a rendition, or gives the choice back to adaptive bitrate. The
-    /// feed takes the new level at its next playlist: no reload.
+    /// live feed takes the new level at its next playlist: no reload. A VOD's
+    /// has half a minute in hand: it starts again from the picture on screen.
     fn set_quality(&self, want: JsonValue) {
         let found = pick(&self.av.levels.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &want);
         *self.av.want.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = want;
-        self.av.pinned.store(found.is_some(), Ordering::SeqCst);
-        if let Some(i) = found
+        let was_pinned = self.av.pinned.swap(found.is_some(), Ordering::SeqCst);
+        // Nothing raises the quality of a past broadcast later: auto is the best one.
+        let best = (was_pinned && self.av.recorded.load(Ordering::SeqCst)).then_some(0);
+        if let Some(i) = found.or(best)
             && self.av.level.swap(i, Ordering::SeqCst) != i
         {
             self.av.abr_request.store(0, Ordering::SeqCst);
             self.av.switched_at.store(now_ms() as u64, Ordering::SeqCst);
+            let started = self.av.timeline.lock().unwrap_or_else(std::sync::PoisonError::into_inner).started;
+            // Paused, it plays again with the new one.
+            if !self.av.paused.load(Ordering::SeqCst)
+                && let Some(request) = self.av.vod.resume(self.av.clock(), started)
+            {
+                vod::start(&self.av, &self.context, request);
+            }
         }
     }
 
     fn load(&self) {
         self.av.vod.leave();
+        if self.av.recorded.load(Ordering::SeqCst) {
+            return;
+        }
         let Some(channel) = self.channel.clone().filter(|c| !c.is_empty()) else { return };
         let quality = std::env::var("SECOUSSE_QUALITY").ok();
         let av = self.av.clone();
@@ -1199,6 +1215,8 @@ impl SbufPlayer {
                 let v = value.and_then(JsonValue::as_f64).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
                 self.av.out.set_volume(v);
             }
+            // Given before the channel, whose live it keeps from loading.
+            "recorded" => self.av.recorded.store(value.and_then(JsonValue::as_bool).unwrap_or(false), Ordering::SeqCst),
             "paused" => self.set_paused(value.and_then(JsonValue::as_bool).unwrap_or(false)),
             "quality" => self.set_quality(value.cloned().unwrap_or(JsonValue::Null)),
             "channel" => {

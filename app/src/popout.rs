@@ -84,6 +84,7 @@ fn popout(ctx: Ctx, hub: Hub, login: String) -> nsh_core::element::desktop::Wind
                 // As the Tauri app on a window's destroy: its chat goes too.
                 hub.release(&subscriber(&closing), None);
                 ctx.popouts.update(|p| p.retain(|c| c != &closing));
+                ctx.leave_video(true, &closing);
             }
         })
         .content(move || content(ctx, hub, &login, pinned))
@@ -158,7 +159,7 @@ fn header(ctx: Ctx, login: &str, chat_open: Signal<bool>, pinned: Signal<bool>) 
         .child(dynamic(move || {
             let info = info();
             let name = info.as_ref().map(|c| c.display_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| fallback.clone());
-            let live = info.as_ref().is_some_and(|c| c.stream.is_some());
+            let live = info.as_ref().is_some_and(|c| c.stream.is_some()) && !ctx.recorded.with(|r| r.contains_key(&(true, fallback.clone())));
             view()
                 .flex_row()
                 .items_center()

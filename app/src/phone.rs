@@ -4,7 +4,7 @@
 use nsh_core::prelude::*;
 use nsh_icon_lucide::Lucide;
 
-use crate::i18n::compact;
+use crate::i18n::{compact, day, views};
 use crate::state::{Ctx, Tab};
 use crate::style::{BASE, BORDER, FG, LIVE, MUTED, SURFACE, SURFACE_ALT, TWITCH, WHITE, c, ca, label, tl};
 use crate::widgets::{avatar, lucide};
@@ -411,6 +411,23 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
         open_button: None,
     };
     let login = channel.to_owned();
+    // The channel's past broadcasts, over the chat: there at once when it is offline.
+    let videos = signal(false);
+    let offline = {
+        let login = login.clone();
+        computed(move || {
+            let playing = ctx.recorded.with(|r| r.contains_key(&(false, login.clone())));
+            !playing && ctx.info.with(|i| i.get(&login).is_some_and(|c| c.stream.is_none()))
+        })
+    };
+    effect(move || videos.set(offline.get()));
+    on_back_press(move || {
+        let close = videos.get_untracked() && !offline.get_untracked() && !mini.get_untracked() && !over.get_untracked();
+        if close {
+            videos.set(false);
+        }
+        close
+    });
     let (part, shrunk) = (dock.part(), dock.shrunk());
     let faded = part.interpolate(&[0.0, 0.8], &[1.0, 0.0]);
     let gone = computed(move || mini.get() && !dock.moving.get());
@@ -441,8 +458,17 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
                 .bind_translate_y(&part.mul(&dock.down))
                 .pb(move || px(keyboard_height().0.max(safe_area().bottom.0)))
                 .bg(c(SURFACE))
-                .child(dynamic(move || info(ctx, &login)))
-                .child(chat::fill(ctx, hub, source, over)),
+                .child({
+                    let login = login.clone();
+                    dynamic(move || info(ctx, &login, videos))
+                })
+                .child(view().flex_1().min_h(px(0.0)).child(chat::fill(ctx, hub, source, over)).child(dynamic(move || {
+                    videos.get().then(|| {
+                        dismiss_keyboard();
+                        let list = crate::videos::list(ctx, false, &login, move || videos.set(false));
+                        view().absolute().inset(px(0.0)).bg(c(SURFACE)).child(scroll().flex_1().child(view().p(px(4.0)).child(list)))
+                    })
+                }))),
         )
         // The same player in every place: a move must not start it again.
         .child(
@@ -463,11 +489,20 @@ fn watch(ctx: Ctx, hub: chat::Hub, dock: Dock, over: Memo<bool>, channel: &str) 
         )
 }
 
-/// Who is live, with what, for how many people.
-fn info(ctx: Ctx, login: &str) -> View {
+/// Who is live, with what, for how many people, and the button of its past broadcasts.
+fn info(ctx: Ctx, login: &str, videos: Signal<bool>) -> View {
     let ch = ctx.info.with(|i| i.get(login).cloned());
     let name = ch.as_ref().map_or_else(|| login.to_owned(), |c| c.display_name.clone());
     let stream = ch.as_ref().and_then(|c| c.stream.clone());
+    let video = ctx.recorded.with(|r| r.get(&(false, login.to_owned())).map(|r| r.video.clone()));
+    let button = view()
+        .test_id("videos")
+        .size(px(36.0))
+        .rounded(px(18.0))
+        .items_center()
+        .justify_center()
+        .on_press(move || videos.update(|v| *v = !*v))
+        .child(dynamic(move || lucide(Lucide::ListVideo, 20.0, if videos.get() { TWITCH } else { FG })));
     let row = view()
         .flex_none()
         .flex_row()
@@ -478,8 +513,20 @@ fn info(ctx: Ctx, login: &str) -> View {
         .border_b_1()
         .border_color(c(BORDER))
         .child(avatar(ch.map_or_default(|c| c.avatar), 40.0));
+    if let Some(v) = video {
+        let words = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(label(v.title, 14.0, FG).font_weight(FontWeight::SEMIBOLD).truncate())
+            .child(
+                view().flex_row().gap(px(6.0)).child(label(name, 12.0, TWITCH).font_weight(FontWeight::BOLD)).child(
+                    text(move || format!("{} • {}", day(&v.started_at), views(v.views))).text_size(px(12.0)).text_color(c(MUTED)).flex_shrink(1.0).truncate(),
+                ),
+            );
+        return row.child(words).child(button);
+    }
     let Some(s) = stream else {
-        return row.child(label(name, 14.0, TWITCH).font_weight(FontWeight::BOLD));
+        return row.child(label(name, 14.0, TWITCH).font_weight(FontWeight::BOLD).flex_1()).child(button);
     };
     let viewers = s.viewers;
     row.child(
@@ -503,4 +550,5 @@ fn info(ctx: Ctx, login: &str) -> View {
             .child(lucide(Lucide::Video, 14.0, LIVE))
             .child(text(move || compact(viewers)).text_size(px(12.0)).text_color(c(LIVE)).font_weight(FontWeight::SEMIBOLD)),
     )
+    .child(button)
 }

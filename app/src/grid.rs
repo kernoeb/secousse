@@ -146,6 +146,7 @@ fn tile(ctx: Ctx, channel: &str, index: ReadSignal<usize>, multi: Memo<bool>) ->
                         let login = login.clone();
                         // The window takes the stream: no second copy in the grid.
                         move || {
+                            crate::seekbar::video_to_popout(ctx, &login);
                             crate::popout::open(ctx, &login);
                             ctx.remove_tile(index.get_untracked());
                             #[cfg(not(target_os = "android"))]

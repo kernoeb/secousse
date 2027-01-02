@@ -4,6 +4,13 @@ pub fn now_ms() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
+/// `h:mm:ss`.
+pub fn hms(seconds: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a non-negative number of seconds")]
+    let total = seconds.max(0.0) as u64;
+    format!("{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
+}
+
 /// `2026-12-20T19:06:46.833Z` → Unix milliseconds.
 pub fn parse_iso_ms(s: &str) -> Option<f64> {
     let s = s.trim().trim_end_matches('Z');
@@ -26,6 +33,12 @@ pub fn parse_iso_ms(s: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn writes_a_duration() {
+        assert_eq!(super::hms(-1.0), "0:00:00");
+        assert_eq!(super::hms(44_195.7), "12:16:35");
+    }
+
     #[test]
     fn parses_twitch_dates() {
         // date -u -d 2026-12-20T19:06:46.833Z +%s%3N

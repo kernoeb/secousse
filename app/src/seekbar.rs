@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::controls::Idle;
 use crate::i18n::{t, tf};
 use crate::replay::Playing;
-use crate::state::Ctx;
+use crate::state::{Ctx, Recorded};
 use crate::style::{BORDER, ELEVATED, TWITCH, WHITE, c, ca, label, tl};
 use crate::widgets::{lucide, tip_fn};
 
@@ -26,6 +26,8 @@ const VOD_EDGE_MARGIN: f64 = 15.0;
 const VOD_START_MARGIN: f64 = 30.0;
 /// A click on the timeline this close to now stays live.
 const LIVE_SNAP: f64 = 15.0;
+/// A seek goes no closer to the end of a past broadcast.
+const END_MARGIN: f64 = 5.0;
 /// What the arrows and the small buttons skip, seconds.
 const SKIP: f64 = 10.0;
 
@@ -41,6 +43,14 @@ struct Session {
     seq: u64,
 }
 
+/// Why a past broadcast does not play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Twitch refuses it: sub-only, or deleted.
+    Refused,
+    Network,
+}
+
 /// What a tile's player shows of its broadcast: its id, VOD id, start (Unix ms).
 #[derive(Clone, Debug, PartialEq)]
 struct Broadcast {
@@ -54,6 +64,12 @@ pub struct Rewind {
     ctx: Ctx,
     id: u64,
     channel: Signal<String>,
+    /// A past broadcast plays, not the live: the whole timeline is its own.
+    recorded: Stored<Option<Recorded>>,
+    popout: bool,
+    /// It was played to its end.
+    finished: Signal<bool>,
+    failed: Signal<Option<Failure>>,
     session: Signal<Option<Session>>,
     /// Waiting for the VOD's token.
     entering: Signal<bool>,
@@ -109,8 +125,16 @@ pub fn hand_over(login: &str, from: Slot) {
     });
 }
 
+/// Before `login`'s tile becomes a pop-out: its past broadcast goes on there.
+pub fn video_to_popout(ctx: Ctx, login: &str) {
+    let Some(now) = ctx.recorded.with_untracked(|r| r.get(&(false, login.to_owned())).cloned()) else { return };
+    let small = || PIP.with(|p| *p.borrow()).filter(|rw| rw.channel.with_untracked(|c| c == login));
+    let at = TILES.with(|t| t.borrow().get(login).copied()).or_else(small).map_or(now.from, |rw| rw.position.get_untracked());
+    ctx.play_video(true, login, now.video, at);
+}
+
 impl Rewind {
-    fn new(ctx: Ctx, channel: &str, idle: Idle) -> Rewind {
+    fn new(ctx: Ctx, popout: bool, channel: &str, idle: Idle, recorded: Option<Recorded>) -> Rewind {
         static IDS: AtomicU64 = AtomicU64::new(0);
         let now = signal(crate::time::now_ms());
         set_interval(std::time::Duration::from_secs(1), move || now.set(crate::time::now_ms()));
@@ -118,10 +142,14 @@ impl Rewind {
             ctx,
             id: IDS.fetch_add(1, Ordering::Relaxed),
             channel: signal(channel.to_owned()),
+            popout,
+            finished: signal(false),
+            failed: signal(None),
             session: signal(None),
             entering: signal(false),
-            position: signal(0.0),
-            edge: signal(0.0),
+            position: signal(recorded.as_ref().map_or(0.0, |r| r.from)),
+            edge: signal(recorded.as_ref().map_or(0.0, |r| r.video.length)),
+            recorded: stored(recorded),
             lag: signal(0.0),
             started: signal(false),
             held: signal(false),
@@ -151,13 +179,47 @@ impl Rewind {
     }
 
     fn broadcast(self) -> Option<Broadcast> {
+        if let Some(id) = self.recorded.with(|r| r.as_ref().map(|r| r.video.id.clone())) {
+            return Some(Broadcast { id: format!("video {id}"), vod: Some(id), started_ms: 0.0 });
+        }
         let login = self.channel.get();
         let stream = self.ctx.info.with(|i| i.get(&login).and_then(|c| c.stream.clone()))?;
         Some(Broadcast { id: stream.id, vod: stream.archive_id, started_ms: crate::time::parse_iso_ms(&stream.started_at)? })
     }
 
-    /// Seconds from the stream's start to now.
+    fn is_video(self) -> bool {
+        self.recorded.with(|r| r.is_some())
+    }
+
+    pub fn failure(self) -> Option<Failure> {
+        self.failed.get()
+    }
+
+    /// The past broadcast was played to its end.
+    pub fn finished(self) -> bool {
+        self.finished.get()
+    }
+
+    pub fn replay(self) {
+        self.seek(0.0);
+    }
+
+    /// Tries a past broadcast again from where it failed.
+    pub fn retry(self) {
+        self.failed.set(None);
+        self.seek(self.position.get_untracked());
+    }
+
+    /// Changes with each seek. None while live.
+    pub fn seeks(self) -> Option<u64> {
+        self.session.with(|s| s.as_ref().map(|s| s.seq))
+    }
+
+    /// Seconds from the stream's start to now, or a past broadcast's length.
     fn elapsed(self, b: &Broadcast) -> f64 {
+        if self.is_video() {
+            return self.edge.get();
+        }
         ((self.now.get() - b.started_ms) / 1000.0).max(0.0)
     }
 
@@ -170,15 +232,24 @@ impl Rewind {
     }
 
     pub fn visible(self) -> bool {
+        if self.is_video() {
+            return self.failed.get().is_none();
+        }
         self.rewound() || self.broadcast().is_some_and(|b| b.vod.is_some() && self.blocked.with(|x| x.as_ref() != Some(&b.id)))
+    }
+
+    /// The channel has a live to go back to.
+    fn channel_live(self) -> bool {
+        let login = self.channel.get();
+        self.ctx.info.with(|i| i.get(&login).is_some_and(|c| c.stream.is_some()))
     }
 
     /// Where the timeline's thumb is, 0 to 1.
     fn fraction(self) -> f32 {
         let Some(b) = self.broadcast() else { return 1.0 };
         let elapsed = self.elapsed(&b);
-        if !self.rewound() || elapsed <= 0.0 {
-            return 1.0;
+        if elapsed <= 0.0 || !(self.is_video() || self.rewound()) {
+            return if self.is_video() { 0.0 } else { 1.0 };
         }
         #[allow(clippy::cast_possible_truncation, reason = "a fraction")]
         let f = (self.position.get() / elapsed).clamp(0.0, 1.0) as f32;
@@ -188,9 +259,11 @@ impl Rewind {
     /// `target` is in seconds from the stream's start, which is also the VOD's own time.
     fn seek(self, target: f64) {
         let Some(b) = untracked(|| self.broadcast()) else { return };
+        let video = self.is_video();
+        let (first, margin) = if video { (0.0, END_MARGIN) } else { (VOD_START_MARGIN, VOD_EDGE_MARGIN) };
         if self.session.get_untracked().is_none() {
             let Some(vod) = b.vod else { return };
-            self.position.set(target.max(VOD_START_MARGIN));
+            self.position.set(target.max(first));
             // More seeks while the token loads only move the target.
             if self.entering.get_untracked() {
                 return;
@@ -204,26 +277,43 @@ impl Rewind {
                     Ok(Ok(data)) => {
                         let Some(url) = data.get("url").and_then(JsonValue::as_str).map(str::to_owned) else { return };
                         let length = data.get("lengthSeconds").and_then(JsonValue::as_f64).unwrap_or(0.0);
-                        let latest = if length > 0.0 { length - VOD_EDGE_MARGIN } else { f64::INFINITY };
-                        let at = self.position.get_untracked().min(latest).max(VOD_START_MARGIN);
+                        let latest = if length > 0.0 { length - margin } else { f64::INFINITY };
+                        let at = self.position.get_untracked().min(latest).max(first);
                         log::info!("rewind {vod}: {length:.0} s recorded, from {at:.0} s");
-                        self.edge.set(length);
+                        if length > 0.0 {
+                            self.edge.set(length);
+                        }
                         self.start_at(b.id, vod, url, at);
                     }
                     Ok(Err(e)) => {
                         let e = format!("{e:#}");
                         log::warn!("rewind {vod}: {e}");
-                        // Sub-only or missing: hide the timeline for this broadcast.
-                        if e.contains("restricted") || e.contains("No VOD token") {
+                        let refused = e.contains("restricted") || e.contains("No VOD token");
+                        if video {
+                            self.failed.set(Some(if refused { Failure::Refused } else { Failure::Network }));
+                        } else if refused {
+                            // Sub-only or missing: hide the timeline for this broadcast.
                             self.blocked.set(Some(b.id));
                         }
                     }
-                    Err(e) => log::warn!("rewind {vod}: {e}"),
+                    Err(e) => {
+                        log::warn!("rewind {vod}: {e}");
+                        if video {
+                            self.failed.set(Some(Failure::Network));
+                        }
+                    }
                 }
             };
             self.owner.run(|| {
                 spawn(task);
             });
+            return;
+        }
+        if video {
+            if let Some(s) = self.session.get_untracked() {
+                let latest = (self.edge.get_untracked() - END_MARGIN).max(0.0);
+                self.start_at(s.stream, s.vod, s.url, target.clamp(0.0, latest));
+            }
             return;
         }
         // The edge is stale until the VOD plays, so it cannot end a rewind yet.
@@ -242,18 +332,25 @@ impl Rewind {
         batch(|| {
             self.position.set(at);
             self.started.set(false);
+            self.finished.set(false);
             self.session.set(Some(Session { stream, vod, url, at, seq }));
         });
     }
 
-    fn go_live(self) {
+    /// From a past broadcast, back to the channel: its live, or its offline page.
+    pub fn go_live(self) {
+        if self.is_video() {
+            let login = self.channel.get_untracked();
+            self.ctx.leave_video(self.popout, &login);
+            return;
+        }
         self.session.set(None);
         self.started.set(false);
     }
 
     fn skip(self, seconds: f64) {
         let Some(b) = untracked(|| self.broadcast()) else { return };
-        let from = if self.session.with_untracked(Option::is_some) || self.entering.get_untracked() {
+        let from = if self.is_video() || self.session.with_untracked(Option::is_some) || self.entering.get_untracked() {
             self.position.get_untracked()
         } else {
             untracked(|| self.elapsed(&b))
@@ -277,10 +374,20 @@ impl Rewind {
                 if let Some(edge) = e.data.get("edge").and_then(JsonValue::as_f64).filter(|x| *x > 0.0) {
                     self.edge.set(edge);
                 }
-                self.started.set(e.data.get("started").and_then(JsonValue::as_bool).unwrap_or(false));
+                let is = |key: &str| e.data.get(key).and_then(JsonValue::as_bool).unwrap_or(false);
+                self.started.set(is("started"));
+                if self.is_video() && is("finished") && !self.finished.get_untracked() {
+                    self.finished.set(true);
+                }
             }
             "vodError" => {
                 let refused = e.data.get("status").and_then(JsonValue::as_u64).is_some_and(|s| (400..500).contains(&s));
+                if self.is_video() {
+                    self.failed.set(Some(if refused { Failure::Refused } else { Failure::Network }));
+                    self.session.set(None);
+                    self.started.set(false);
+                    return;
+                }
                 if refused && let Some(s) = self.session.get_untracked() {
                     self.blocked.set(Some(s.stream));
                 }
@@ -299,18 +406,22 @@ fn steady(shown: f64, lag: f64) -> f64 {
 
 /// `-h:mm:ss`: how far behind live.
 fn behind(seconds: f64) -> String {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a non-negative number of seconds")]
-    let total = seconds.max(0.0) as u64;
-    format!("-{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
+    format!("-{}", crate::time::hms(seconds))
 }
 
 /// The rewind state of a player on `channel`. The player's `rewind` prop
 /// reads [`Rewind::prop`] and its events go to [`Rewind::on_player_event`].
-pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle) -> Rewind {
-    let rw = Rewind::new(ctx, channel, idle);
-    if let Some(s) = MOVING.with(|m| m.borrow_mut().remove(channel)) {
+/// With a `recorded` broadcast, it plays that from the start.
+pub fn attach(ctx: Ctx, slot: Slot, channel: &str, idle: Idle, recorded: Option<Recorded>) -> Rewind {
+    let from = recorded.as_ref().map(|r| r.from);
+    let rw = Rewind::new(ctx, slot == Slot::Popout, channel, idle, recorded);
+    let moved = MOVING.with(|m| m.borrow_mut().remove(channel));
+    // Only of what plays now: another broadcast can have been picked since.
+    if let Some(s) = moved.filter(|s| from.is_none() || untracked(|| rw.broadcast()).is_some_and(|b| b.id == s.stream)) {
         rw.position.set(s.at);
         rw.session.set(Some(s));
+    } else if let Some(from) = from {
+        rw.seek(from);
     }
     tell_chat(ctx, slot, channel, rw);
     match slot {
@@ -433,7 +544,11 @@ pub fn timeline(rw: Rewind) -> View {
                 .border_color(c(BORDER))
                 .bg(c(ELEVATED))
                 .pointer_events(PointerEvents::None)
-                .child(label(behind(rw.elapsed(&b) * f64::from(1.0 - f)), 12.0, WHITE)),
+                .child(label(
+                    if rw.is_video() { crate::time::hms(rw.elapsed(&b) * f64::from(f)) } else { behind(rw.elapsed(&b) * f64::from(1.0 - f)) },
+                    12.0,
+                    WHITE,
+                )),
         )
     });
     // As `SeekBar.tsx`: the track thickens and the thumb shows on hover.
@@ -466,7 +581,7 @@ pub fn timeline(rw: Rewind) -> View {
             let Some(b) = untracked(|| rw.broadcast()) else { return };
             let elapsed = untracked(|| rw.elapsed(&b));
             let target = f64::from(f) * elapsed;
-            if untracked(|| rw.rewound()) || target < elapsed - LIVE_SNAP {
+            if rw.is_video() || untracked(|| rw.rewound()) || target < elapsed - LIVE_SNAP {
                 rw.seek(target);
             }
         })
@@ -524,8 +639,15 @@ pub fn buttons(rw: Rewind, skips: Memo<bool>, backs: Memo<bool>) -> View {
         .gap(px(4.0))
         .child(dynamic(move || backs.get().then(|| view().flex_row().items_center().gap(px(4.0)).child(back(30)).child(back(10)))))
         .child(dynamic(move || {
-            rw.rewound().then(|| {
-                let behind_now = move || behind(rw.lag.get());
+            (rw.is_video() || rw.rewound()).then(|| {
+                let behind_now = move || {
+                    if rw.is_video() {
+                        let length = rw.edge.get();
+                        format!("{} / {}", crate::time::hms(rw.position.get().min(length)), crate::time::hms(length))
+                    } else {
+                        behind(rw.lag.get())
+                    }
+                };
                 view()
                     .flex_row()
                     .items_center()
@@ -541,10 +663,13 @@ pub fn buttons(rw: Rewind, skips: Memo<bool>, backs: Memo<bool>) -> View {
                                     || tf("player.forward", &[("seconds", "10")]),
                                     move || rw.skip(SKIP),
                                 ))
-                                .child(text(behind_now).text_size(px(12.0)).text_color(c(WHITE)).px(px(4.0)))
+                                .child(text(behind_now).text_size(px(12.0)).text_color(c(WHITE)).whitespace_nowrap().px(px(4.0)))
                         })
                     }))
-                    .child(
+                    .child(dynamic(move || {
+                        if !rw.channel_live() {
+                            return button(view().child(lucide(Lucide::X, 16.0, WHITE)), || t("videos.leave"), move || rw.go_live()).test_id("leave-video");
+                        }
                         button(
                             view()
                                 .flex_row()
@@ -557,8 +682,8 @@ pub fn buttons(rw: Rewind, skips: Memo<bool>, backs: Memo<bool>) -> View {
                         )
                         .px(px(8.0))
                         .py(px(4.0))
-                        .test_id("back-to-live"),
-                    )
+                        .test_id("back-to-live")
+                    }))
             })
         }))
 }

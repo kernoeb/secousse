@@ -38,6 +38,7 @@ mod threads;
 mod time;
 mod twitch;
 mod update;
+mod videos;
 mod widgets;
 
 use nsh_core::prelude::*;

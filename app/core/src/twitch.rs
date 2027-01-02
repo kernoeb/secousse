@@ -451,6 +451,44 @@ impl TwitchClient {
         Ok(crate::vod_chat::page(&comments))
     }
 
+    /// The past broadcasts a channel keeps, newest first. Twitch deletes them
+    /// after two months at most: one page holds them all, or nearly.
+    pub async fn get_videos(&self, login: &str) -> Result<serde_json::Value> {
+        let query = r"
+            query Videos($login: String!) {
+                user(login: $login) {
+                    videos(first: 100, type: ARCHIVE, sort: TIME) {
+                        edges {
+                            node {
+                                id
+                                title
+                                status
+                                createdAt
+                                lengthSeconds
+                                viewCount
+                                previewThumbnailURL(width: 320, height: 180)
+                                game { displayName }
+                            }
+                        }
+                    }
+                }
+            }
+        ";
+        let payload = serde_json::json!({ "query": query, "variables": { "login": login } });
+
+        let res = self
+            .client
+            .post(GQL_URL)
+            .headers(self.gql_headers())
+            .timeout(std::time::Duration::from_secs(15))
+            .json(&payload)
+            .send()
+            .await?;
+
+        let gql_res = res.json::<GQLResponse<serde_json::Value>>().await?;
+        gql_res.data.filter(|d| !d["user"]["videos"].is_null()).ok_or_else(|| anyhow::anyhow!("No videos: {:?}", gql_res.errors))
+    }
+
     /// Usher URL and current length of a VOD. One request carries both the
     /// token and the length, so a rewind costs a single round trip.
     pub async fn get_vod_playback(&self, vod_id: &str) -> Result<serde_json::Value> {

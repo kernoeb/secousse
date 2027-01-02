@@ -16,7 +16,7 @@ use nsh_icon_lucide::Lucide;
 use serde_json::json;
 
 use crate::i18n::{t, tf, viewers};
-use crate::state::Ctx;
+use crate::state::{Ctx, Recorded};
 use crate::style::{BASE, BORDER, ELEVATED, HOVER, LIVE, MUTED, TWITCH, WHITE, c, ca, label, tl};
 use crate::widgets::{avatar, lucide, tip_fn};
 
@@ -209,6 +209,13 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
         let ch = channel.to_owned();
         computed(move || rewind == Some(crate::seekbar::Slot::Grid) && crate::pip::away(ctx, &ch))
     };
+    let popout = rewind == Some(crate::seekbar::Slot::Popout);
+    let recorded = {
+        let key = (popout, channel.to_owned());
+        computed(move || ctx.recorded.with(|r| r.get(&key).cloned()))
+    };
+    // The past broadcast of the last player shown, if it was one.
+    let before = stored(None::<String>);
     #[cfg(not(target_os = "android"))]
     let left = stored(false);
     view().flex_1().min_h(px(0.0)).min_w(px(0.0)).bg(c(0)).child(dynamic(move || {
@@ -221,40 +228,68 @@ pub fn player(ctx: Ctx, channel: &str, opts: Options) -> View {
         if left.replace(false) {
             untracked(|| s.reload(ctx, force, compact));
         }
-        if offline.get() {
-            let page = offline_view(ctx, &ch);
+        let video = recorded.get();
+        let id = video.as_ref().map(|r| r.video.id.clone());
+        if before.replace(id.clone()) != id {
+            // The live's renditions have other names, and its pause is over.
+            untracked(|| {
+                s.choice.set(None);
+                s.initialized.set(false);
+                s.levels.set(Vec::new());
+                s.paused.set(false);
+            });
+        }
+        if video.is_none() && offline.get() {
+            // A phone lists them under the player, and the small window has no room.
+            let list = phone.is_none() && rewind != Some(crate::seekbar::Slot::Pip);
+            let page = offline_view(ctx, &ch, list.then_some(popout), focus.clone());
             match &phone {
                 Some(p) => (p.drag)(page),
                 None => page.when(rewind == Some(crate::seekbar::Slot::Pip), |v| v.window_drag(true)),
             }
             .into_element()
         } else {
-            live_view(ctx, &ch, s, force, compact, fullscreen, rewind, focus.clone(), phone.clone()).into_element()
+            live_view(ctx, &ch, s, force, compact, fullscreen, rewind, focus.clone(), phone.clone(), video).into_element()
         }
     }))
 }
 
-fn offline_view(ctx: Ctx, channel: &str) -> View {
+/// With `videos` (whether it is a pop-out's), the past broadcasts are listed below.
+fn offline_view(ctx: Ctx, channel: &str, videos: Option<bool>, focus: Option<Rc<dyn Fn()>>) -> View {
     let info = ctx.info.with_untracked(|i| i.get(channel).cloned());
     let name = info.as_ref().map(|c| c.display_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| channel.to_owned());
     let pic = info.map(|c| c.avatar).filter(|a| !a.is_empty());
-    view()
-        .flex_1()
+    let page = view().flex_1().bg(c(BASE));
+    let head = view()
         .items_center()
-        .justify_center()
-        .bg(c(BASE))
+        .gap(px(16.0))
+        .child(pic.map(|a| avatar(a, 96.0).border(px(4.0)).border_color(c(BORDER))))
         .child(
             view()
                 .items_center()
-                .gap(px(16.0))
-                .child(pic.map(|a| avatar(a, 96.0).border(px(4.0)).border_color(c(BORDER))))
-                .child(
-                    view()
-                        .items_center()
-                        .child(label(name, 20.0, WHITE).font_weight(FontWeight::BOLD))
-                        .child(tl("channel.offlineLong", 16.0, MUTED).mt(px(4.0))),
-                ),
-        )
+                .child(label(name, 20.0, WHITE).font_weight(FontWeight::BOLD))
+                .child(tl("channel.offlineLong", 16.0, MUTED).mt(px(4.0))),
+        );
+    let Some(popout) = videos else {
+        return page.items_center().justify_center().child(head);
+    };
+    page.child(
+        scroll().flex_1().min_h(px(0.0)).child(
+            view().items_center().gap(px(24.0)).px(px(16.0)).py(px(32.0)).child(head).child(view().w_full().max_w(px(640.0)).child(crate::videos::list(ctx, popout, channel, move || {
+                if let Some(focus) = &focus {
+                    focus();
+                }
+            }))),
+        ),
+    )
+}
+
+/// Plays or pauses, or plays a past broadcast that ended from its start.
+fn toggle_play(s: State, rewind: Option<crate::seekbar::Rewind>) {
+    match rewind.filter(|rw| untracked(|| rw.finished())) {
+        Some(rw) => rw.replay(),
+        None => s.paused.update(|p| *p = !*p),
+    }
 }
 
 #[allow(clippy::too_many_arguments, reason = "the player's parts, passed once")]
@@ -268,8 +303,16 @@ fn live_view(
     slot: Option<crate::seekbar::Slot>,
     focus: Option<Rc<dyn Fn()>>,
     phone: Option<Phone>,
+    recorded: Option<Recorded>,
 ) -> View {
+    let is_video = recorded.is_some();
     let bare = phone.as_ref().map(|p| p.bare);
+    let focus_layer = focus.clone();
+    let idle = Idle::new();
+    let rewind = slot.map(|slot| crate::seekbar::attach(ctx, slot, channel, idle, recorded));
+    if let Some(rw) = rewind {
+        follow_video(s, rw);
+    }
     if let Some((playing, presses)) = phone.as_ref().map(|p| (p.playing, p.presses)) {
         effect(move || {
             let on = !s.paused.get();
@@ -279,14 +322,11 @@ fn live_view(
         effect(move || {
             let n = presses.get();
             if seen.replace(n) != n {
-                s.paused.update(|p| *p = !*p);
+                toggle_play(s, rewind);
             }
         });
         cleanup(move || playing.set(false));
     }
-    let focus_layer = focus.clone();
-    let idle = Idle::new();
-    let rewind = slot.map(|slot| crate::seekbar::attach(ctx, slot, channel, idle));
     // A grid of several goes fullscreen from its bar only.
     let fullscreen = move || fullscreen.filter(|_| !compact.get());
     // A new player: back from offline, or a new broadcast.
@@ -324,6 +364,7 @@ fn live_view(
     let away = || cfg!(target_os = "android") && lifecycle() == nsh_core::element::Lifecycle::Background;
     let player = native(crate::player::NAME)
         .test_id(&format!("video-{channel}"))
+        .when(is_video, |v| v.prop("recorded", json!(true)))
         .prop("channel", json!(channel))
         .when(cfg!(any(target_os = "macos", windows)) && matches!(slot, Some(crate::seekbar::Slot::Grid | crate::seekbar::Slot::Pip)), |v| v.prop("moves", json!(true)))
         .prop("muted", move || json!(s.muted.get()))
@@ -428,7 +469,7 @@ fn live_view(
         // Dimmed with its text before the first frame; a stall after it shows
         // only the spinner, as `VideoPlayer.tsx`.
         .child(dynamic(move || {
-            if !s.loading.get() {
+            if !s.loading.get() || rewind.is_some_and(|rw| rw.failure().is_some()) {
                 return None;
             }
             // The video under it still takes the clicks and the drags.
@@ -442,7 +483,11 @@ fn live_view(
                     .child(tl("player.loading", 14.0, WHITE))
             })
         }))
+        .child(dynamic(move || rewind.and_then(|rw| rw.failure().map(|why| video_failed(rw, why)))))
         .child(dynamic(move || {
+            if is_video {
+                return show().then(video_badge);
+            }
             let n = stream.get()?;
             show().then(|| live_badge(n, rewound, move || !compact.get() || wide.get()))
         }))
@@ -453,6 +498,54 @@ fn live_view(
                 bar.when(cfg!(target_os = "android"), |v| v.on_touch(move |_: &TouchEvent| idle.mark()))
             })
         }))
+}
+
+/// A seek plays again whatever was paused, and the end of a past broadcast
+/// is a pause.
+fn follow_video(s: State, rw: crate::seekbar::Rewind) {
+    let seeks = stored(untracked(|| rw.seeks()));
+    effect(move || {
+        let now = rw.seeks();
+        if seeks.replace(now) != now && now.is_some() {
+            s.paused.set(false);
+        }
+    });
+    effect(move || {
+        if rw.finished() {
+            s.paused.set(true);
+        }
+    });
+}
+
+/// Over the picture when Twitch refuses a past broadcast, or the network fails.
+fn video_failed(rw: crate::seekbar::Rewind, why: crate::seekbar::Failure) -> View {
+    let refused = why == crate::seekbar::Failure::Refused;
+    let choice = |key: &'static str, press: fn(crate::seekbar::Rewind)| {
+        view().px(px(12.0)).py(px(6.0)).rounded(px(6.0)).bg(c(ELEVATED)).cursor(Cursor::Pointer).hover(|st| st.bg(c(HOVER))).on_press(move || press(rw)).child(tl(key, 14.0, WHITE))
+    };
+    view()
+        .test_id("video-failed")
+        .absolute()
+        .inset(px(0.0))
+        .items_center()
+        .justify_center()
+        .gap(px(12.0))
+        .p(px(16.0))
+        .bg(c(BASE))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(tl(if refused { "videos.refused" } else { "videos.failedPlay" }, 14.0, WHITE).text_center())
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .child((!refused).then(|| choice("browse.retry", crate::seekbar::Rewind::retry).test_id("video-retry")))
+                .child(choice("videos.leave", crate::seekbar::Rewind::go_live).test_id("video-leave")),
+        )
+}
+
+/// In the place of LIVE for a past broadcast.
+fn video_badge() -> View {
+    view().test_id("video-badge").absolute().top(px(16.0)).left(px(16.0)).px(px(8.0)).py(px(4.0)).rounded(px(4.0)).bg(ca(0, 0.7)).child(tl("videos.badge", 12.0, WHITE).font_weight(FontWeight::BOLD))
 }
 
 /// LIVE and the viewer count, top left; grey with a dim dot while rewound.
@@ -551,8 +644,8 @@ fn controls(
         .rounded(px(4.0))
         .cursor(Cursor::Pointer)
         .hover(|st| st.bg(ca(WHITE, 0.2)))
-        .on_press(move || s.paused.update(|p| *p = !*p))
-        .child(dynamic(move || lucide(if s.paused.get() { Lucide::Play } else { Lucide::Pause }, 20.0, WHITE)));
+        .on_press(move || toggle_play(s, rewind))
+        .child(dynamic(move || lucide(if rewind.is_some_and(crate::seekbar::Rewind::finished) { Lucide::RotateCcw } else if s.paused.get() { Lucide::Play } else { Lucide::Pause }, 20.0, WHITE)));
     let volume_open = move || s.volume_hover.get() || s.volume_held.get();
     let hint = dynamic(move || {
         volume_open().then(|| {
