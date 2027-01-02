@@ -107,6 +107,9 @@ pub struct Ctx {
     /// The system refused the notifications the user just asked for.
     #[cfg(not(target_os = "android"))]
     pub notify_refused: Signal<bool>,
+    /// The desktop shows the apps' tray icons. Linux's is asked first.
+    #[cfg(not(target_os = "android"))]
+    pub tray_shows: Signal<bool>,
     pub top: Signal<Vec<Channel>>,
     pub top_loading: Signal<bool>,
     /// The last load of the top streams failed.
@@ -169,6 +172,8 @@ impl Ctx {
             seen_lives: stored(crate::notify::Seen::default()),
             #[cfg(not(target_os = "android"))]
             notify_refused: signal(false),
+            #[cfg(not(target_os = "android"))]
+            tray_shows: signal(!cfg!(target_os = "linux")),
             top: signal(Vec::new()),
             top_loading: signal(false),
             top_failed: signal(false),
@@ -552,6 +557,15 @@ impl Ctx {
         self.prefs.with_untracked(|p| p.grid_channels.iter().any(|c| c == login)) || self.popouts.with_untracked(|p| p.iter().any(|c| c == login))
     }
 
+    fn refresh_main(self, tab: Tab) {
+        if tab == Tab::Browse {
+            self.load_top(true);
+        }
+        for ch in self.channels_now() {
+            self.load_info(&ch);
+        }
+    }
+
     /// Starts the work that runs on its own: the first loads, the refreshes.
     pub fn start(self) {
         if let Some(demo) = crate::demo::get() {
@@ -573,12 +587,19 @@ impl Ctx {
             if (tab == Tab::Following || notify) && self.me.with_untracked(Option::is_some) {
                 self.load_followed(true);
             }
-            if tab == Tab::Browse {
-                self.load_top(true);
+            // The rest shows in the main window only.
+            if self.main_open.get_untracked() {
+                self.refresh_main(tab);
             }
-            for ch in self.prefs.with_untracked(|p| p.grid_channels.clone()) {
-                self.load_info(&ch);
+        });
+        // Opened again, it shows what is live now.
+        let was_open = stored(true);
+        effect(move || {
+            let open = self.main_open.get();
+            if open && !was_open.replace(open) {
+                untracked(|| self.refresh_main(self.prefs.with_untracked(|p| p.active_tab)));
             }
+            was_open.replace(open);
         });
         set_interval(REFRESH_EVERY, move || self.report_watch());
         // A channel new to the grid gets its info at once.

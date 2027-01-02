@@ -1,5 +1,6 @@
 //! Tells the user that a followed channel went live, if they turned it on
-//! (`Prefs::notify_live`). Only while the app runs: nothing of it stays behind.
+//! (`Prefs::notify_live`). Only while the app runs, which goes on without a
+//! window then: see `background.rs`.
 
 use std::collections::HashMap;
 
@@ -96,18 +97,14 @@ pub fn listen(ctx: Ctx) {
                 crate::popout::open(ctx, login);
                 continue;
             }
-            // A stream can outlive the main window in one of its own.
-            ctx.main_open.set(true);
             // Several other streams stay: it joins them.
             if tiled || tiles.len() > 1 {
                 ctx.add_to_grid(login);
             } else {
                 ctx.select(Some(login));
             }
-            if let Some(w) = ctx.main_window.get() {
-                w.restore();
-                w.focus();
-            }
+            // The app may have no window left.
+            crate::background::show(ctx);
         }
     });
 }

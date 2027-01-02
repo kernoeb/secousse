@@ -474,9 +474,53 @@ fn notify_item(ctx: Ctx) -> View {
         .child(lucide(Lucide::Bell, 14.0, MUTED))
         .child(tl("notify.setting", 14.0, FG).flex_1())
         .child(dynamic(move || on().then(|| lucide(Lucide::Check, 14.0, TWITCH).test_id("notify-on"))));
-    view().child(item).child(dynamic(move || {
-        ctx.notify_refused.get().then(|| view().w(px(220.0)).px(px(12.0)).pb(px(6.0)).child(tl("notify.refused", 12.0, MUTED)))
+    let note = |key: &'static str| view().w(px(220.0)).px(px(12.0)).pb(px(6.0)).child(tl(key, 12.0, MUTED));
+    view()
+        .child(item)
+        .child(dynamic(move || ctx.notify_refused.get().then(|| note("notify.refused"))))
+        .child(dynamic(move || crate::background::on(ctx).then(|| note("notify.background"))))
+        .child(login_item(ctx, note))
+}
+
+/// Opens the app with the session: for the notifications, so shown with them,
+/// or while it is on.
+#[cfg(not(target_os = "android"))]
+fn login_item(ctx: Ctx, note: impl Fn(&'static str) -> View + Copy + 'static) -> View {
+    use nsh_core::element::desktop::{launch_at_login, set_launch_at_login};
+
+    let (on, refused) = (signal(false), signal(false));
+    // The user may have changed it in the system's settings.
+    spawn(async move { on.set(launch_at_login().await) });
+    let toggle = move || {
+        let want = !on.get_untracked();
+        spawn(async move {
+            if let Err(e) = set_launch_at_login(want).await {
+                log::warn!("launch at login: {e}");
+            }
+            let now = launch_at_login().await;
+            on.set(now);
+            refused.set(now != want);
+        });
+    };
+    let shown = computed(move || on.get() || ctx.prefs.with(|p| p.notify_live));
+    view().child(dynamic(move || {
+        shown.get().then(|| {
+            view()
+                .test_id("launch-at-login")
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .cursor(Cursor::Pointer)
+                .hover(|s| s.bg(c(HOVER)))
+                .on_press(toggle)
+                .child(lucide(Lucide::Power, 14.0, MUTED))
+                .child(tl("login.launch", 14.0, FG).flex_1())
+                .child(dynamic(move || on.get().then(|| lucide(Lucide::Check, 14.0, TWITCH))))
+        })
     }))
+    .child(dynamic(move || refused.get().then(|| note("login.refused"))))
 }
 
 fn language_menu(ctx: Ctx) -> View {

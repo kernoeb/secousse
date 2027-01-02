@@ -28,7 +28,7 @@
 - **Pop-out windows**: a stream in its own window, with its chat
 - **Chat**: emotes from Twitch, 7TV, BTTV and FFZ, badges and replies
 - **Your channels**: log in to see who is live among the channels you follow, and to write in the chat
-- **Live notifications**: on macOS, Windows and Linux, know when a channel you follow goes live while the app is open. Off by default, in the menu under your picture
+- **Live notifications**: on macOS, Windows and Linux, know when a channel you follow goes live, even with the window closed: the app then stays in the system tray. Off by default, in the menu under your picture
 - **English, French and Spanish**
 
 **On Android**, one stream plays at a time, with its chat. Drag the video down to keep it in a corner while you browse, or leave the app to keep it in a small window over the others (Android 12 or later). There is no grid.

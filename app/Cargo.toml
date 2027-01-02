@@ -33,6 +33,7 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["s
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.12.0", default-features = false, features = ["net", "svg", "updater", "webp"] }
+gio = "0.22.11"
 gst = { package = "gstreamer", version = "0.25.4", features = ["v1_24"] }
 gst-app = { package = "gstreamer-app", version = "0.25.2", features = ["v1_24"] }
 # Linked in: many distributions do not ship it.

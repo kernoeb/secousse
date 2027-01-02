@@ -6,6 +6,8 @@
 mod android;
 #[cfg(target_os = "android")]
 mod apk_update;
+#[cfg(not(target_os = "android"))]
+mod background;
 mod browse;
 mod chat;
 mod controls;
@@ -183,8 +185,8 @@ pub fn App() -> impl IntoElement {
     attributes.min_size = Some(Some(size(px(900.0), px(700.0))));
     let shown = ctx.main_open;
     // As the Tauri app: closing the last window quits, rather than macOS's
-    // usual app left running with no window.
-    nsh_core::element::desktop::set_quit_mode(nsh_core::desktop::QuitMode::LastWindowClosed);
+    // usual app left running with no window. Unless it waits for lives.
+    background::start(ctx);
     nsh_core::element::desktop::on_reopen(move || shown.set(true));
     let main = app_window()
         .id("main")
